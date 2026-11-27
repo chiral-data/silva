@@ -183,6 +183,31 @@ Each job's tool runs a generated bash script that does what this spec says silva
 | `[resources] cpus` / `memory` | `ResourceRequirement` (`coresMin`/`coresMax`, `ramMin`/`ramMax` in MiB). cwltool applies them to the container only with `--strict-cpu-limit --strict-memory-limit` |
 | `gpu = "required"` | the `cwltool:CUDARequirement` hint (NVIDIA, cwltool only); `"auto"` warns, `"none"` needs nothing |
 
+## Content hash
+
+`silva hash <workflow>` prints a SHA-256 hash of the workflow's files, and `--json` adds every file it covers with that file's own hash and size. It needs no Docker and no network. A tool that holds a workflow's files can recompute the hash and compare it with a run report, to check that the report belongs to exactly those files (`content_hash.rs`).
+
+The rule:
+
+1. Take every regular file under the workflow folder, except:
+   - anything in the top-level `input_files/` (the sample inputs) and `cwl/` (`silva export --cwl`'s default output), which are ignored;
+   - the folders a run fills: the top-level `@complete/` and each top-level folder's `inputs/` and `outputs/`. These may exist, but must hold no files: a run copies what it finds there and uses it (a job's dependents receive all of its `outputs/`), so the hash fails rather than leave such files out. A top-level `inputs/` folder, or an `outputs/` folder deeper down, is hashed like any other.
+2. Name each file by its path relative to the workflow folder, with `/` between components on every platform.
+3. Hash each file's bytes with SHA-256, as they are. Line endings are not normalised: a `run.sh` with CRLF line endings is a different script to bash, so it has a different hash. A Git checkout with `core.autocrlf` on Windows therefore hashes differently; a `.gitattributes` with `* text eol=lf` avoids that.
+4. Sort the files by path, comparing the paths' UTF-8 bytes (so `C.txt` sorts before `a.txt`, and `b.txt` before `b/c.txt`).
+5. Write one line per file, `<lowercase hex SHA-256>  <path>` and a newline (two spaces, as `sha256sum` prints), and hash all the lines with SHA-256. The result is `sha256:` followed by that hash in lowercase hex.
+
+A symbolic link, a name that is not valid UTF-8 or contains a newline, a file that cannot be read, or a job folder called `input_files`, `cwl` or `@complete` fails the hash rather than being skipped. Folders count only through their files, so an empty folder changes nothing. Names that differ only in case can't both exist on a usual macOS or Windows folder, so a workflow that relies on them doesn't hash the same everywhere.
+
+For example, a folder holding only `.chiral/workflow.toml` (`name = "demo"` and a newline) and `job/run.sh` (`echo hi` and a newline) hashes these two lines:
+
+```
+2364dc3e3b8f6ec3e7c237a77e86b3f85a06633f6d60cd78300dc62c639397d4  .chiral/workflow.toml
+ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e  job/run.sh
+```
+
+and its content hash is `sha256:bd9b431bb92f63c37ef8a84f9bff7935e1f3cfa73edd12fcfaea62136892fa01`. On Linux or macOS the same value comes from `find . -type f | sed 's|^\./||' | LC_ALL=C sort | while read -r p; do shasum -a 256 "$p"; done | shasum -a 256`, run in a folder with nothing excluded in it.
+
 ## Exit codes
 
 | Command | Code | Meaning |
@@ -192,3 +217,5 @@ Each job's tool runs a generated bash script that does what this spec says silva
 | | `130` | cancelled with a second Ctrl-C |
 | `silva validate` | `0` | no findings |
 | | `1` | at least one finding |
+| `silva hash` | `0` | the hash was printed |
+| | `1` | the path is not a folder, a file could not be hashed, or a folder a run fills holds files |
