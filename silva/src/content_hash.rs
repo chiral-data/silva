@@ -12,7 +12,8 @@
 //!
 //! 1. Take every regular file under the workflow folder, except the sample
 //!    inputs, export output and files the OS or git adds, which are ignored,
-//!    and the folders a run fills, which must be empty (see [`place`]). Directories count only
+//!    and the folders a run fills, which must be empty (see [`place`] and
+//!    [`IGNORED_OS_FILES`]). Directories count only
 //!    through the files in them.
 //! 2. Name each file by its path relative to the folder, with `/` between
 //!    components on every platform.
@@ -40,14 +41,17 @@ use sha2::{Digest, Sha256};
 /// no job reads: the sample inputs (`input_files/`, staged by silva itself)
 /// and `silva export --cwl`'s default output (`cwl/`). Their contents are
 /// ignored.
-const IGNORED_TOP_LEVEL: &[&str] = &["input_files", "cwl"];
+/// Also the top-level `.git`: the folder of a workflow that is a git
+/// repository, or the file a submodule or worktree has instead. Git adds it on
+/// its own, it is never part of the workflow, and it is not text.
+const IGNORED_TOP_LEVEL: &[&str] = &["input_files", "cwl", ".git"];
 
-/// Names ignored wherever they appear: files the operating system or git
-/// adds to a folder on its own, which are never part of a workflow and are
-/// not text. macOS writes `.DS_Store` into any folder opened in Finder, and
-/// Windows writes `Thumbs.db`; `.git` is a repository's folder, or a file in
-/// a worktree or submodule.
-const IGNORED_ANYWHERE: &[&str] = &[".git", ".DS_Store", "Thumbs.db"];
+/// Files the operating system adds to a folder on its own, never part of a
+/// workflow and not text: macOS writes `.DS_Store` into any folder opened in
+/// Finder, and Windows writes `Thumbs.db`. Ignored only as regular files, and
+/// not in the folders a run fills, which must stay empty: a run copies them
+/// too, and a job's dependents would receive them.
+const IGNORED_OS_FILES: &[&str] = &[".DS_Store", "Thumbs.db"];
 
 /// The folder a run moves finished jobs into. A run reads dependency outputs
 /// from it, so files left here would reach the run: it must be empty.
@@ -59,7 +63,7 @@ const RUN_FOLDER: &str = "@complete";
 const RUN_FOLDERS_IN_JOB: &[&str] = &["inputs", "outputs"];
 
 /// Top-level names that are never hashed as a job.
-const RESERVED_TOP_LEVEL: &[&str] = &["input_files", "cwl", RUN_FOLDER];
+const RESERVED_TOP_LEVEL: &[&str] = &["input_files", "cwl", ".git", RUN_FOLDER];
 
 /// Where a path sits, as far as the hash is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,9 +113,6 @@ impl ContentHash {
 
 /// Where a path, given as its relative path components, sits.
 pub fn place(components: &[&str]) -> Place {
-    if components.iter().any(|c| IGNORED_ANYWHERE.contains(c)) {
-        return Place::Ignored;
-    }
     match components {
         [top, ..] if IGNORED_TOP_LEVEL.contains(top) => Place::Ignored,
         [top, _, ..] if *top == RUN_FOLDER => Place::MustBeEmpty,
@@ -206,6 +207,12 @@ fn collect(dir: &Path, prefix: &mut Vec<String>, out: &mut Vec<HashedFile>) -> R
                 ));
             } else if kind.is_dir() {
                 collect(&path, prefix, out)?;
+            } else if kind.is_file()
+                && components
+                    .last()
+                    .is_some_and(|name| IGNORED_OS_FILES.contains(name))
+            {
+                // An OS file outside the run folders: ignored.
             } else if kind.is_file() {
                 let (sha256, size) = hash_file(&path).map_err(|e| match e {
                     FileError::Io(e) => format!("{}: {e}", prefix.join("/")),
@@ -410,23 +417,58 @@ mod tests {
     }
 
     #[test]
-    fn os_and_git_files_are_ignored_wherever_they_are() {
+    fn os_files_and_the_top_level_git_are_ignored() {
         let before = hash(&workflow());
         let dir = workflow();
         // Binary, so they would otherwise fail the hash.
         for rel in [
             ".DS_Store",
             "02-fit/.DS_Store",
-            "02-fit/outputs/.DS_Store",
-            "@complete/.DS_Store",
             "Thumbs.db",
             "01-prep/lib/Thumbs.db",
             ".git/objects/78/98abcd",
-            "02-fit/.git",
         ] {
             write(dir.path(), rel, b"\x00\x01binary");
         }
         assert_eq!(hash(&dir), before);
+
+        // A submodule's `.git` is a file.
+        let submodule = workflow();
+        write(submodule.path(), ".git", b"gitdir: ../.git/modules/wf\n");
+        assert_eq!(hash(&submodule), before);
+    }
+
+    #[test]
+    fn an_os_file_in_a_run_folder_is_still_refused() {
+        // A run copies it too, and the job's dependents would receive it.
+        for (rel, folder) in [
+            ("02-fit/outputs/.DS_Store", "02-fit/outputs/"),
+            ("@complete/Thumbs.db", "@complete/"),
+        ] {
+            let dir = workflow();
+            write(dir.path(), rel, b"\x00\x01");
+            let err = hash_workflow(dir.path()).unwrap_err();
+            assert!(
+                err.contains(&format!("files left in `{folder}`")),
+                "{rel}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn os_names_are_ignored_only_as_files_and_git_only_at_the_top() {
+        let dir = TempDir::new().unwrap();
+        // A folder named `.DS_Store` is not one macOS made: hashed.
+        write(dir.path(), "job/.DS_Store/notes.md", b"x\n");
+        // A `.git` inside a job is not the workflow's repository: hashed.
+        write(dir.path(), "job/.git/HEAD", b"ref: refs/heads/main\n");
+        let paths: Vec<String> = hash_workflow(dir.path())
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(paths, vec!["job/.DS_Store/notes.md", "job/.git/HEAD"]);
     }
 
     #[test]
@@ -587,7 +629,9 @@ mod tests {
 
     #[test]
     fn a_job_named_like_an_excluded_folder_is_refused() {
-        for name in RESERVED_TOP_LEVEL {
+        // Listed here rather than read from the constant, so a name dropped from
+        // it fails this test.
+        for name in ["input_files", "cwl", ".git", "@complete"] {
             let dir = workflow();
             write(
                 dir.path(),
