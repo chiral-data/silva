@@ -16,8 +16,11 @@
 //!    through the files in them.
 //! 2. Name each file by its path relative to the folder, with `/` between
 //!    components on every platform.
-//! 3. Hash each file's bytes as they are, with SHA-256. Line endings are not
-//!    normalised: a CRLF `run.sh` is a different script to bash.
+//! 3. Every file must be text: valid UTF-8 with no NUL byte. A workflow is
+//!    published as text, so a binary belongs in the image and data in
+//!    `input_files/`. Hash each file's bytes as they are, with SHA-256. Line
+//!    endings are not normalised: a CRLF `run.sh` is a different script to
+//!    bash.
 //! 4. Sort the files by path, comparing the paths' UTF-8 bytes.
 //! 5. Write one line per file, `<lowercase hex SHA-256>  <path>\n` (two spaces,
 //!    as `sha256sum` prints), and hash those lines with SHA-256.
@@ -28,7 +31,7 @@
 //! otherwise be indistinguishable.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -181,8 +184,13 @@ fn collect(dir: &Path, prefix: &mut Vec<String>, out: &mut Vec<HashedFile>) -> R
             } else if kind.is_dir() {
                 collect(&path, prefix, out)?;
             } else if kind.is_file() {
-                let (sha256, size) =
-                    hash_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let (sha256, size) = hash_file(&path).map_err(|e| match e {
+                    FileError::Io(e) => format!("{}: {e}", path.display()),
+                    FileError::NotText(why) => format!(
+                        "{}: only text files can be hashed, and this one {why}. Binaries belong in the image, and data in `input_files/`",
+                        prefix.join("/")
+                    ),
+                })?;
                 out.push(HashedFile {
                     path: prefix.join("/"),
                     sha256,
@@ -207,10 +215,50 @@ fn run_folder_of(components: &[&str]) -> String {
     }
 }
 
-/// Streams the file through the hasher, so a large file is never held in memory.
-fn hash_file(path: &Path) -> io::Result<(String, u64)> {
+enum FileError {
+    Io(io::Error),
+    /// Why the file is not text, as the end of a sentence.
+    NotText(&'static str),
+}
+
+/// Hashes the file and checks that it is text, reading it in chunks so a large
+/// file is never held in memory. A UTF-8 character split across two chunks is
+/// carried over and checked with the next one.
+fn hash_file(path: &Path) -> Result<(String, u64), FileError> {
+    let mut file = File::open(path).map_err(FileError::Io)?;
     let mut hasher = Sha256::new();
-    let size = io::copy(&mut File::open(path)?, &mut hasher)?;
+    let mut size = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    // Bytes not yet known to be valid UTF-8: at most an incomplete character
+    // from the end of the last chunk, followed by the new chunk.
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let n = file.read(&mut buf).map_err(FileError::Io)?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        hasher.update(chunk);
+        size += n as u64;
+        if chunk.contains(&0) {
+            return Err(FileError::NotText("contains a NUL byte"));
+        }
+        pending.extend_from_slice(chunk);
+        match std::str::from_utf8(&pending) {
+            Ok(_) => pending.clear(),
+            // An invalid sequence, not just one cut off at the chunk's end.
+            Err(e) if e.error_len().is_some() => {
+                return Err(FileError::NotText("is not valid UTF-8"));
+            }
+            Err(e) => {
+                pending.drain(..e.valid_up_to());
+            }
+        }
+    }
+    if !pending.is_empty() {
+        // The file ends in the middle of a character.
+        return Err(FileError::NotText("is not valid UTF-8"));
+    }
     Ok((hex(&hasher.finalize()), size))
 }
 
@@ -475,6 +523,46 @@ mod tests {
             let err = hash_workflow(dir.path()).unwrap_err();
             assert!(err.contains(&format!("`{name}` is a job folder")), "{err}");
         }
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_is_refused() {
+        for (bytes, why) in [
+            (b"\x89PNG\r\n\x1a\n\x00\x00".to_vec(), "contains a NUL byte"),
+            (b"caf\xe9\n".to_vec(), "is not valid UTF-8"),
+            (
+                b"ends mid-character \xe2\x82".to_vec(),
+                "is not valid UTF-8",
+            ),
+        ] {
+            let dir = workflow();
+            write(dir.path(), "02-fit/model.bin", &bytes);
+            let err = hash_workflow(dir.path()).unwrap_err();
+            assert!(err.contains("02-fit/model.bin: only text files"), "{err}");
+            assert!(err.contains(why), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_binary_in_an_ignored_folder_is_fine() {
+        let dir = workflow();
+        let before = hash(&dir);
+        write(
+            dir.path(),
+            "input_files/protein.pdb.gz",
+            b"\x1f\x8b\x00\xff",
+        );
+        assert_eq!(hash(&dir), before);
+    }
+
+    #[test]
+    fn utf8_text_is_accepted_even_when_a_character_spans_two_reads() {
+        // Each `€` is three bytes, so one of them straddles the 64 KiB boundary.
+        let text = "€".repeat(30_000);
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "job/notes.md", text.as_bytes());
+        let result = hash_workflow(dir.path()).unwrap();
+        assert_eq!(result.files[0].size, text.len() as u64);
     }
 
     #[test]

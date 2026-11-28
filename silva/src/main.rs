@@ -105,8 +105,9 @@ enum Command {
     ///
     /// The same hash `silva run --json` reports, so a tool holding a
     /// workflow's files can check that a run report belongs to exactly those
-    /// files. Sample inputs (`input_files/`) and run artifacts are left out;
-    /// doc/format.md has the exact rule. Needs no Docker.
+    /// files. Sample inputs (`input_files/`) and `cwl/` are left out, and
+    /// every other file must be text; doc/format.md has the exact rule. Needs
+    /// no Docker.
     Hash {
         /// Path to the workflow folder
         #[arg(value_name = "WORKFLOW_PATH")]

@@ -197,7 +197,9 @@ The rule:
 4. Sort the files by path, comparing the paths' UTF-8 bytes (so `C.txt` sorts before `a.txt`, and `b.txt` before `b/c.txt`).
 5. Write one line per file, `<lowercase hex SHA-256>  <path>` and a newline (two spaces, as `sha256sum` prints), and hash all the lines with SHA-256. The result is `sha256:` followed by that hash in lowercase hex.
 
-A symbolic link, a name that is not valid UTF-8 or contains a newline, a file that cannot be read, or a job folder called `input_files`, `cwl` or `@complete` fails the hash rather than being skipped. Folders count only through their files, so an empty folder changes nothing. Names that differ only in case can't both exist on a usual macOS or Windows folder, so a workflow that relies on them doesn't hash the same everywhere.
+Every hashed file must be text: valid UTF-8 with no NUL byte. A workflow is published as text, so a binary belongs in the image and data in `input_files/`. A binary file, a symbolic link, a name that is not valid UTF-8 or contains a newline, a file that cannot be read, or a job folder called `input_files`, `cwl` or `@complete` fails the hash rather than being skipped.
+
+`silva run --json` reports the same hash, of the workflow folder just before the run copies it, as `contentHash` on its `started` and final `workflow` events, and refuses a workflow whose files can't be hashed. A run without `--json` doesn't hash. Folders count only through their files, so an empty folder changes nothing. Names that differ only in case can't both exist on a usual macOS or Windows folder, so a workflow that relies on them doesn't hash the same everywhere.
 
 For example, a folder holding only `.chiral/workflow.toml` (`name = "demo"` and a newline) and `job/run.sh` (`echo hi` and a newline) hashes these two lines:
 

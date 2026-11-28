@@ -40,6 +40,20 @@ pub async fn run_workflow(
     output: OutputFormat,
 ) -> Result<(), String> {
     let mut emitter = Emitter::new(output);
+    let result = run_workflow_with(&mut emitter, workflow_path, cli_env_vars).await;
+    // A run refused before it started still ends with a `workflow` event, so a
+    // `--json` caller learns why rather than seeing an empty stream.
+    if let Err(e) = &result {
+        emitter.workflow_refused(e);
+    }
+    result
+}
+
+async fn run_workflow_with(
+    emitter: &mut Emitter,
+    workflow_path: &Path,
+    cli_env_vars: &[String],
+) -> Result<(), String> {
     // Validate workflow path
     let workflow_path = workflow_path
         .canonicalize()
@@ -64,6 +78,17 @@ pub async fn run_workflow(
         workflow_path.clone(),
         Some(SystemTime::now()),
     );
+
+    // The report's content hash (#149): of the source folder, exactly as
+    // `silva hash` computes it, just before the run copies it. Hashing the copy
+    // instead would differ from `silva hash` where the copy changed something,
+    // such as a symlink, which the copy follows. Only a `--json` caller gets a
+    // report, so a human run is unchanged.
+    if emitter.is_json() {
+        let content = crate::content_hash::hash_workflow(&workflow_path)
+            .map_err(|e| format!("Cannot hash the workflow: {e}"))?;
+        emitter.set_content_hash(content.hash);
+    }
 
     // Create temp workflow folder
     let temp_workflow_dir = create_temp_workflow_folder(&workflow_path)
@@ -608,6 +633,45 @@ fn move_job_to_complete(workflow_path: &Path, job_name: &str) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `--json` run hashes the workflow before anything else, so one with a
+    /// binary file is refused before Docker is touched, with the reason.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_json_run_refuses_a_workflow_it_cannot_hash() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("01-job/.chiral")).unwrap();
+        std::fs::write(dir.path().join("01-job/.chiral/job.toml"), "").unwrap();
+        std::fs::write(dir.path().join("01-job/model.bin"), b"\x00\x01").unwrap();
+
+        let err = run_workflow(dir.path(), &[], OutputFormat::Json)
+            .await
+            .unwrap_err();
+        crate::events::set_json_mode(false);
+        assert!(
+            err.starts_with("Cannot hash the workflow: 01-job/model.bin"),
+            "{err}"
+        );
+    }
+
+    /// The run hashes the folder `silva hash` sees, not its copy: the copy
+    /// follows symlinks, so hashing it would accept what `silva hash` refuses.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_json_run_hashes_the_source_folder_not_its_copy() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("01-job/.chiral")).unwrap();
+        std::fs::write(dir.path().join("01-job/.chiral/job.toml"), "").unwrap();
+        std::fs::write(dir.path().join("01-job/run.sh"), "echo hi\n").unwrap();
+        std::os::unix::fs::symlink("run.sh", dir.path().join("01-job/again.sh")).unwrap();
+
+        let err = run_workflow(dir.path(), &[], OutputFormat::Json)
+            .await
+            .unwrap_err();
+        crate::events::set_json_mode(false);
+        assert!(err.contains("symbolic links can't be hashed"), "{err}");
+    }
 
     #[test]
     fn independent_jobs_sort_in_folder_name_order_every_time() {
