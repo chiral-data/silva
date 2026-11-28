@@ -191,6 +191,7 @@ The rule:
 
 1. Take every regular file under the workflow folder, except:
    - anything in the top-level `input_files/` (the sample inputs) and `cwl/` (`silva export --cwl`'s default output), which are ignored;
+   - anything named `.git`, `.DS_Store` or `Thumbs.db`, wherever it is, also ignored: git, macOS (in any folder opened in Finder) and Windows add these on their own, and they are never part of a workflow;
    - the folders a run fills: the top-level `@complete/` and each top-level folder's `inputs/` and `outputs/`. These may exist, but must hold no files: a run copies what it finds there and uses it (a job's dependents receive all of its `outputs/`), so the hash fails rather than leave such files out. A top-level `inputs/` folder, or an `outputs/` folder deeper down, is hashed like any other.
 2. Name each file by its path relative to the workflow folder, with `/` between components on every platform.
 3. Hash each file's bytes with SHA-256, as they are. Line endings are not normalised: a `run.sh` with CRLF line endings is a different script to bash, so it has a different hash. A Git checkout with `core.autocrlf` on Windows therefore hashes differently; a `.gitattributes` with `* text eol=lf` avoids that.

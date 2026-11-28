@@ -11,8 +11,8 @@
 //! The rule:
 //!
 //! 1. Take every regular file under the workflow folder, except the sample
-//!    inputs and export output, which are ignored, and the folders a run
-//!    fills, which must be empty (see [`place`]). Directories count only
+//!    inputs, export output and files the OS or git adds, which are ignored,
+//!    and the folders a run fills, which must be empty (see [`place`]). Directories count only
 //!    through the files in them.
 //! 2. Name each file by its path relative to the folder, with `/` between
 //!    components on every platform.
@@ -41,6 +41,13 @@ use sha2::{Digest, Sha256};
 /// and `silva export --cwl`'s default output (`cwl/`). Their contents are
 /// ignored.
 const IGNORED_TOP_LEVEL: &[&str] = &["input_files", "cwl"];
+
+/// Names ignored wherever they appear: files the operating system or git
+/// adds to a folder on its own, which are never part of a workflow and are
+/// not text. macOS writes `.DS_Store` into any folder opened in Finder, and
+/// Windows writes `Thumbs.db`; `.git` is a repository's folder, or a file in
+/// a worktree or submodule.
+const IGNORED_ANYWHERE: &[&str] = &[".git", ".DS_Store", "Thumbs.db"];
 
 /// The folder a run moves finished jobs into. A run reads dependency outputs
 /// from it, so files left here would reach the run: it must be empty.
@@ -102,6 +109,9 @@ impl ContentHash {
 
 /// Where a path, given as its relative path components, sits.
 pub fn place(components: &[&str]) -> Place {
+    if components.iter().any(|c| IGNORED_ANYWHERE.contains(c)) {
+        return Place::Ignored;
+    }
     match components {
         [top, ..] if IGNORED_TOP_LEVEL.contains(top) => Place::Ignored,
         [top, _, ..] if *top == RUN_FOLDER => Place::MustBeEmpty,
@@ -397,6 +407,44 @@ mod tests {
             write(dir.path(), rel, b"changed\n");
             assert_eq!(hash(&dir), before, "{rel}");
         }
+    }
+
+    #[test]
+    fn os_and_git_files_are_ignored_wherever_they_are() {
+        let before = hash(&workflow());
+        let dir = workflow();
+        // Binary, so they would otherwise fail the hash.
+        for rel in [
+            ".DS_Store",
+            "02-fit/.DS_Store",
+            "02-fit/outputs/.DS_Store",
+            "@complete/.DS_Store",
+            "Thumbs.db",
+            "01-prep/lib/Thumbs.db",
+            ".git/objects/78/98abcd",
+            "02-fit/.git",
+        ] {
+            write(dir.path(), rel, b"\x00\x01binary");
+        }
+        assert_eq!(hash(&dir), before);
+    }
+
+    #[test]
+    fn only_the_exact_os_and_git_names_are_ignored() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), ".gitignore", b"outputs/\n");
+        write(dir.path(), "job/.github/ci.yml", b"on: push\n");
+        write(dir.path(), "job/DS_Store.md", b"notes\n");
+        let paths: Vec<String> = hash_workflow(dir.path())
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(
+            paths,
+            vec![".gitignore", "job/.github/ci.yml", "job/DS_Store.md"]
+        );
     }
 
     #[test]
