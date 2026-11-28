@@ -9,15 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn silva_bin() -> PathBuf {
-    let mut path = std::env::current_exe()
-        .expect("Failed to get current exe path")
-        .parent()
-        .expect("Failed to get parent dir")
-        .parent()
-        .expect("Failed to get target dir")
-        .to_path_buf();
-    path.push("silva");
-    path
+    // Set by cargo for integration tests, so this doesn't depend on where
+    // cargo puts the test executables, which Rust 1.100 changed.
+    PathBuf::from(env!("CARGO_BIN_EXE_silva"))
 }
 
 fn available(program: &str, arg: &str) -> bool {
