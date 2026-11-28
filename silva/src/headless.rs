@@ -464,9 +464,16 @@ async fn run_workflow_with(
     // Anything left in the execution order never ran. Reported explicitly:
     // absence cannot be told apart from "not part of this workflow".
     if workflow_result.is_err() {
+        // A Ctrl-C ends the run through the same path as a failure, but the
+        // jobs it never reached were not skipped because of one.
+        let reason = if cancelled.load(Ordering::SeqCst) {
+            "the run was cancelled"
+        } else {
+            "an earlier job failed"
+        };
         for name in execution_order.iter().filter(|n| !finished.contains(n)) {
             let idx = job_index_by_name.get(name).copied().unwrap_or(0);
-            emitter.job_skipped(name, idx, "an earlier job failed");
+            emitter.job_skipped(name, idx, reason);
         }
     }
 

@@ -127,8 +127,18 @@ pub fn hash_workflow(root: &Path) -> Result<ContentHash, String> {
     // A top-level folder with `.chiral/job.toml` is a job (`JobScanner`), so a
     // job named like an ignored folder would run without its files being
     // hashed: its scripts could change and the hash would not.
+    //
+    // The name is compared exactly, as `place` compares it: on macOS and
+    // Windows `root.join("cwl")` would also find a `CWL/` folder, which the
+    // hash does include.
+    let top_level: Vec<String> = fs::read_dir(root)
+        .map_err(|e| format!("{}: {e}", root.display()))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
     for name in RESERVED_TOP_LEVEL {
-        if root.join(name).join(".chiral").join("job.toml").is_file() {
+        if top_level.iter().any(|n| n == name)
+            && root.join(name).join(".chiral").join("job.toml").is_file()
+        {
             return Err(format!(
                 "`{name}` is a job folder, but the hash leaves `{name}/` out; rename the job"
             ));
@@ -159,7 +169,10 @@ fn collect(dir: &Path, prefix: &mut Vec<String>, out: &mut Vec<HashedFile>) -> R
             .into_string()
             .map_err(|name| format!("{}: the name is not valid UTF-8", dir.join(name).display()))?;
         if name.contains('\n') {
-            return Err(format!("{}: the name contains a newline", path.display()));
+            return Err(format!(
+                "{}: the name contains a newline",
+                relative(prefix, &name)
+            ));
         }
 
         prefix.push(name);
@@ -168,7 +181,7 @@ fn collect(dir: &Path, prefix: &mut Vec<String>, out: &mut Vec<HashedFile>) -> R
         if place != Place::Ignored {
             // `symlink_metadata`, so a link is seen as a link and not followed.
             let kind = fs::symlink_metadata(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
+                .map_err(|e| format!("{}: {e}", prefix.join("/")))?
                 .file_type();
             if place == Place::MustBeEmpty && !kind.is_dir() {
                 return Err(format!(
@@ -179,13 +192,13 @@ fn collect(dir: &Path, prefix: &mut Vec<String>, out: &mut Vec<HashedFile>) -> R
             } else if kind.is_symlink() {
                 return Err(format!(
                     "{}: symbolic links can't be hashed; replace it with the file or folder itself",
-                    path.display()
+                    prefix.join("/")
                 ));
             } else if kind.is_dir() {
                 collect(&path, prefix, out)?;
             } else if kind.is_file() {
                 let (sha256, size) = hash_file(&path).map_err(|e| match e {
-                    FileError::Io(e) => format!("{}: {e}", path.display()),
+                    FileError::Io(e) => format!("{}: {e}", prefix.join("/")),
                     FileError::NotText(why) => format!(
                         "{}: only text files can be hashed, and this one {why}. Binaries belong in the image, and data in `input_files/`",
                         prefix.join("/")
@@ -197,12 +210,25 @@ fn collect(dir: &Path, prefix: &mut Vec<String>, out: &mut Vec<HashedFile>) -> R
                     size,
                 });
             } else {
-                return Err(format!("{}: not a regular file or folder", path.display()));
+                return Err(format!(
+                    "{}: not a regular file or folder",
+                    prefix.join("/")
+                ));
             }
         }
         prefix.pop();
     }
     Ok(())
+}
+
+/// `name` below the components in `prefix`, `/`-separated, for a message.
+fn relative(prefix: &[String], name: &str) -> String {
+    prefix
+        .iter()
+        .map(String::as_str)
+        .chain([name])
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// The run folder a path sits in, for the refusal message: `@complete/` or
@@ -566,6 +592,37 @@ mod tests {
     }
 
     #[test]
+    fn a_reserved_name_is_matched_exactly() {
+        // `CWL/` is not `cwl/`: it is hashed, and so may be a job, on every
+        // platform, even where the folder lookup ignores case.
+        // A fresh folder: on macOS the fixture's `cwl/` would be the same
+        // folder as `CWL/`.
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "CWL/.chiral/job.toml", b"name = \"x\"\n");
+        let paths: Vec<String> = hash_workflow(dir.path())
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert!(paths.contains(&"CWL/.chiral/job.toml".to_string()));
+    }
+
+    #[test]
+    fn a_top_level_file_named_like_a_run_folder_is_hashed() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "@complete", b"x");
+        write(dir.path(), "job/outputs", b"x");
+        let paths: Vec<String> = hash_workflow(dir.path())
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(paths, vec!["@complete", "job/outputs"]);
+    }
+
+    #[test]
     fn a_missing_folder_or_a_file_is_refused() {
         let dir = workflow();
         assert!(hash_workflow(&dir.path().join("nope")).is_err());
@@ -582,7 +639,8 @@ mod tests {
         )
         .unwrap();
         let err = hash_workflow(dir.path()).unwrap_err();
-        assert!(err.contains("symbolic link"), "{err}");
+        // Named relative to the workflow, like every other refusal.
+        assert!(err.starts_with("02-fit/link.sh: symbolic links"), "{err}");
     }
 
     #[cfg(unix)]

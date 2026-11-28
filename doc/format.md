@@ -197,9 +197,13 @@ The rule:
 4. Sort the files by path, comparing the paths' UTF-8 bytes (so `C.txt` sorts before `a.txt`, and `b.txt` before `b/c.txt`).
 5. Write one line per file, `<lowercase hex SHA-256>  <path>` and a newline (two spaces, as `sha256sum` prints), and hash all the lines with SHA-256. The result is `sha256:` followed by that hash in lowercase hex.
 
-Every hashed file must be text: valid UTF-8 with no NUL byte. A workflow is published as text, so a binary belongs in the image and data in `input_files/`. A binary file, a symbolic link, a name that is not valid UTF-8 or contains a newline, a file that cannot be read, or a job folder called `input_files`, `cwl` or `@complete` fails the hash rather than being skipped.
+Every hashed file must be text: valid UTF-8 with no NUL byte. A workflow is published as text, so a binary belongs in the image and data in `input_files/`. A binary file, a symbolic link, a name that is not valid UTF-8 or contains a newline, a file that cannot be read, or a job folder called `input_files`, `cwl` or `@complete` fails the hash rather than being skipped. Folders count only through their files, so an empty folder changes nothing. Names that differ only in case can't both exist on a usual macOS or Windows folder, so a workflow that relies on them doesn't hash the same everywhere.
 
-`silva run --json` reports the same hash, of the workflow folder just before the run copies it, as `contentHash` on its `started` and final `workflow` events, and refuses a workflow whose files can't be hashed. A run without `--json` doesn't hash. Folders count only through their files, so an empty folder changes nothing. Names that differ only in case can't both exist on a usual macOS or Windows folder, so a workflow that relies on them doesn't hash the same everywhere.
+Another implementation has to match this byte for byte. Sort the paths' UTF-8 bytes, not strings as JavaScript's default `sort` compares them (by UTF-16 code units, which differ above U+FFFF). Hash each file's raw bytes, not decoded text, which can drop a byte-order mark that silva hashes. Names are hashed as the filesystem returns them, with no Unicode normalisation, so the same name written in NFC and NFD hashes differently.
+
+The hash covers what defines the workflow, not everything a job could reach. A job runs with the whole copied folder at `/workspace`, so a script that reads `input_files/` or `cwl/` by absolute path reads files the hash leaves out.
+
+`silva run --json` reports the same hash, of the workflow folder just before the run copies it, as `contentHash` on its `started` and final `workflow` events, and refuses a workflow whose files can't be hashed. A run without `--json` doesn't hash.
 
 For example, a folder holding only `.chiral/workflow.toml` (`name = "demo"` and a newline) and `job/run.sh` (`echo hi` and a newline) hashes these two lines:
 
@@ -208,7 +212,7 @@ For example, a folder holding only `.chiral/workflow.toml` (`name = "demo"` and 
 ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e  job/run.sh
 ```
 
-and its content hash is `sha256:bd9b431bb92f63c37ef8a84f9bff7935e1f3cfa73edd12fcfaea62136892fa01`. On Linux or macOS the same value comes from `find . -type f | sed 's|^\./||' | LC_ALL=C sort | while read -r p; do shasum -a 256 "$p"; done | shasum -a 256`, run in a folder with nothing excluded in it.
+and its content hash is `sha256:bd9b431bb92f63c37ef8a84f9bff7935e1f3cfa73edd12fcfaea62136892fa01`. On macOS the same value comes from `find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r p; do shasum -a 256 "$p"; done | shasum -a 256`, run in a folder with nothing excluded in it and no backslash in a file name (`shasum` escapes those). On Linux, `sha256sum` in place of `shasum -a 256` prints the same lines.
 
 ## Exit codes
 

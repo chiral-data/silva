@@ -366,15 +366,7 @@ impl Emitter {
     pub fn workflow_finished(&mut self, result: &Result<(), String>, output_dir: &Path) {
         if self.is_json() {
             self.finished = true;
-            self.write(serde_json::json!({
-                "event": "workflow",
-                "status": if result.is_ok() { "completed" } else { "failed" },
-                "error": result.as_ref().err(),
-                "outputDir": output_dir.display().to_string(),
-                "contentHash": self.content_hash,
-                "results": self.results,
-                "at": Self::now(),
-            }));
+            self.write(self.finished_event(result, output_dir));
             return;
         }
 
@@ -393,6 +385,18 @@ impl Emitter {
                 println!("  (You can inspect this folder to debug the issue)");
             }
         }
+    }
+
+    fn finished_event(&self, result: &Result<(), String>, output_dir: &Path) -> serde_json::Value {
+        serde_json::json!({
+            "event": "workflow",
+            "status": if result.is_ok() { "completed" } else { "failed" },
+            "error": result.as_ref().err(),
+            "outputDir": output_dir.display().to_string(),
+            "contentHash": self.content_hash,
+            "results": self.results,
+            "at": Self::now(),
+        })
     }
 
     /// The run was refused before it started (a failed check, no jobs, a file
@@ -491,6 +495,20 @@ mod tests {
                 serde_json::json!({ "job": "03-c", "index": 2, "result": "skipped", "reason": "an earlier job failed" }),
             ]
         );
+        set_json_mode(false);
+    }
+
+    #[test]
+    #[serial]
+    fn the_final_event_carries_the_hash_and_the_results() {
+        let mut emitter = Emitter::new(OutputFormat::Json);
+        emitter.set_content_hash("sha256:abc".to_string());
+        emitter.job_finished("01-a", 0, false, None);
+        let event = emitter.finished_event(&Ok(()), Path::new("/tmp/run"));
+        assert_eq!(event["status"], "completed");
+        assert_eq!(event["contentHash"], "sha256:abc");
+        assert_eq!(event["results"][0]["result"], "passed");
+        assert_eq!(event["outputDir"], "/tmp/run");
         set_json_mode(false);
     }
 

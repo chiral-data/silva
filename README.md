@@ -151,7 +151,7 @@ Four event types:
 
 | `event` | |
 | --- | --- |
-| `workflow` | `started`, then `completed`, `failed` or `cancelled` with the output folder, `contentHash` and `results`: one entry per job the run settled, `passed`, `failed` (with silva's `error`) or `skipped` (with a `reason`). A run refused before it starts sends only a `failed` event, with the `error` and no output folder |
+| `workflow` | `started`, then `completed`, `failed` or `cancelled` with the output folder, `contentHash` and `results`: one entry per job the run settled, `{job, index, result}` with `result` `passed` or `failed` (both with `error`, `null` when it passed) or `skipped` (with a `reason` instead). A run refused before it starts sends only a `failed` event, with the `error` and no output folder |
 | `job` | phase changes (`pulling_image`, `building_image`, `creating_container`, `running`), then exactly one terminal `completed` or `failed`; jobs an aborted run never reached are reported as `skipped` rather than omitted |
 | `log` | one container output line, attributed to its job and `stream` |
 | `note` | silva's own diagnostics, which would otherwise be bare text on the stream |
@@ -160,7 +160,7 @@ Four event types:
 <WORKFLOW_PATH>` prints, so a tool can check that a passing run belongs to
 exactly the files it holds (the rule is in [doc/format.md](doc/format.md#content-hash)).
 A `--json` run refuses a workflow whose files can't be hashed, such as one with
-a binary file outside `input_files/`.
+a binary file outside `input_files/` and `cwl/`.
 
 Every line on stdout is a JSON object, including diagnostics and warnings, so a
 consumer never has to skip unparseable lines — an automatic update reports
