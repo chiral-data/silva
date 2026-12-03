@@ -226,22 +226,27 @@ pub fn check_run_scripts(jobs: &[JobFolder]) -> Result<(), String> {
     ))
 }
 
-/// Refuses a workflow whose job declares `gpu = "required"` on a host with no
-/// GPU runtime, before anything runs: falling back to CPU after a long queue is
-/// what the field exists to prevent.
-pub fn check_gpu_required(jobs: &[JobFolder], host_has_gpu: bool) -> Result<(), String> {
-    if host_has_gpu {
-        return Ok(());
-    }
-    let required: Vec<String> = jobs
-        .iter()
+/// The jobs that declare `gpu = "required"`, in the order given.
+pub fn gpu_required_jobs(jobs: &[JobFolder]) -> Vec<String> {
+    jobs.iter()
         .filter(|job| {
             job.load_meta().is_ok_and(|meta| {
                 meta.resources.and_then(|r| r.gpu) == Some(job_config::job::GpuMode::Required)
             })
         })
         .map(|job| job.name.clone())
-        .collect();
+        .collect()
+}
+
+/// Refuses a workflow whose job declares `gpu = "required"` on a host with no
+/// GPU runtime, before anything runs: falling back to CPU after a long queue is
+/// what the field exists to prevent. `silva run --skip-gpu-if-unavailable`
+/// skips those jobs instead (#150).
+pub fn check_gpu_required(jobs: &[JobFolder], host_has_gpu: bool) -> Result<(), String> {
+    if host_has_gpu {
+        return Ok(());
+    }
+    let required = gpu_required_jobs(jobs);
     if required.is_empty() {
         return Ok(());
     }
@@ -551,6 +556,17 @@ run = "run.sh"
         assert!(err.contains("no GPU runtime"), "{err}");
         assert!(err.contains("02-gpu") && !err.contains("01-cpu"), "{err}");
         assert!(check_gpu_required(&jobs, true).is_ok());
+    }
+
+    #[test]
+    fn gpu_required_jobs_names_only_the_required_ones_in_order() {
+        let tmp = TempDir::new().unwrap();
+        let cpu = create_job(tmp.path(), "01-cpu", "echo hi\n");
+        let gpu = create_job(tmp.path(), "02-gpu", "echo hi\n");
+        let auto = create_job(tmp.path(), "03-auto", "echo hi\n");
+        with_gpu(&gpu, "required");
+        with_gpu(&auto, "auto");
+        assert_eq!(gpu_required_jobs(&[cpu, gpu, auto]), vec!["02-gpu"]);
     }
 
     #[test]

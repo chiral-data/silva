@@ -1,0 +1,7 @@
+schema_version = "1.1"
+name = "gpu-skip"
+description = "--skip-gpu-if-unavailable fixture"
+
+[dependencies]
+03-after-gpu = ["02-gpu"]
+04-after-cpu = ["01-cpu"]

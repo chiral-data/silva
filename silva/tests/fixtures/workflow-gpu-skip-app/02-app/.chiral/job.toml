@@ -1,0 +1,8 @@
+name = "02-app"
+description = "d"
+
+[container]
+image = "silva-selftest:2026_08_27"
+
+[scripts]
+run = "run.sh"

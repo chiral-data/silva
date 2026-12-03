@@ -1,0 +1,11 @@
+name = "02-gpu"
+description = "d"
+
+[container]
+image = "ubuntu:latest"
+
+[scripts]
+run = "run.sh"
+
+[resources]
+gpu = "required"
