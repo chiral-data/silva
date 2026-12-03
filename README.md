@@ -160,7 +160,7 @@ Four event types:
 <WORKFLOW_PATH>` prints, so a tool can check that a passing run belongs to
 exactly the files it holds (the rule is in [doc/format.md](doc/format.md#content-hash)).
 A `--json` run refuses a workflow whose files can't be hashed, such as one with
-a binary file outside `input_files/` and `cwl/`.
+a binary file outside `input_files/`, `cwl/` and `wdl/`.
 
 Every line on stdout is a JSON object, including diagnostics and warnings, so a
 consumer never has to skip unparseable lines — an automatic update reports

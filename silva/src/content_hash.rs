@@ -39,12 +39,13 @@ use sha2::{Digest, Sha256};
 
 /// Top-level folders that are not part of the workflow's definition, and that
 /// no job reads: the sample inputs (`input_files/`, staged by silva itself)
-/// and `silva export --cwl`'s default output (`cwl/`). Their contents are
-/// ignored.
+/// and the default outputs of `silva export --cwl` (`cwl/`) and `--wdl`
+/// (`wdl/`), so exporting a workflow doesn't change its hash. Their contents
+/// are ignored.
 /// Also the top-level `.git`: the folder of a workflow that is a git
 /// repository, or the file a submodule or worktree has instead. Git adds it on
 /// its own, it is never part of the workflow, and it is not text.
-const IGNORED_TOP_LEVEL: &[&str] = &["input_files", "cwl", ".git"];
+const IGNORED_TOP_LEVEL: &[&str] = &["input_files", "cwl", "wdl", ".git"];
 
 /// Files the operating system adds to a folder on its own, never part of a
 /// workflow and not text: macOS writes `.DS_Store` into any folder opened in
@@ -63,7 +64,7 @@ const RUN_FOLDER: &str = "@complete";
 const RUN_FOLDERS_IN_JOB: &[&str] = &["inputs", "outputs"];
 
 /// Top-level names that are never hashed as a job.
-const RESERVED_TOP_LEVEL: &[&str] = &["input_files", "cwl", ".git", RUN_FOLDER];
+const RESERVED_TOP_LEVEL: &[&str] = &["input_files", "cwl", "wdl", ".git", RUN_FOLDER];
 
 /// Where a path sits, as far as the hash is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +335,7 @@ mod tests {
         write(root, "02-fit/lib/model.py", b"x = 1\n");
         write(root, "input_files/sample.csv", b"a,b\n");
         write(root, "cwl/workflow.cwl", b"{}\n");
+        write(root, "wdl/workflow.wdl", b"version 1.2\n");
         fs::create_dir_all(root.join("@complete/01-prep/outputs")).unwrap();
         fs::create_dir_all(root.join("01-prep/inputs")).unwrap();
         fs::create_dir_all(root.join("02-fit/outputs/deep")).unwrap();
@@ -409,6 +411,8 @@ mod tests {
             "input_files/sample.csv",
             "input_files/more/other.csv",
             "cwl/02-fit.cwl",
+            "wdl/workflow.wdl",
+            "wdl/inputs.json",
         ] {
             let dir = workflow();
             write(dir.path(), rel, b"changed\n");
@@ -631,7 +635,7 @@ mod tests {
     fn a_job_named_like_an_excluded_folder_is_refused() {
         // Listed here rather than read from the constant, so a name dropped from
         // it fails this test.
-        for name in ["input_files", "cwl", ".git", "@complete"] {
+        for name in ["input_files", "cwl", "wdl", ".git", "@complete"] {
             let dir = workflow();
             write(
                 dir.path(),

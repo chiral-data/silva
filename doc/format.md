@@ -190,7 +190,7 @@ Each job's tool runs a generated bash script that does what this spec says silva
 The rule:
 
 1. Take every regular file under the workflow folder, except:
-   - anything in the top-level `input_files/` (the sample inputs) and `cwl/` (`silva export --cwl`'s default output), which are ignored;
+   - anything in the top-level `input_files/` (the sample inputs), `cwl/` and `wdl/` (the default outputs of `silva export --cwl` and `--wdl`), which are ignored, so exporting a workflow doesn't change its hash;
    - files git and the operating system add on their own, never part of a workflow and not text, also ignored: the top-level `.git` (a repository's folder, or the file a submodule has), and any regular file named `.DS_Store` (macOS adds one to a folder opened in Finder) or `Thumbs.db` (Windows), except in the folders a run fills, below;
    - the folders a run fills: the top-level `@complete/` and each top-level folder's `inputs/` and `outputs/`. These may exist, but must hold no files: a run copies what it finds there and uses it (a job's dependents receive all of its `outputs/`), so the hash fails rather than leave such files out. A top-level `inputs/` folder, or an `outputs/` folder deeper down, is hashed like any other.
 2. Name each file by its path relative to the workflow folder, with `/` between components on every platform.
@@ -198,11 +198,11 @@ The rule:
 4. Sort the files by path, comparing the paths' UTF-8 bytes (so `C.txt` sorts before `a.txt`, and `b.txt` before `b/c.txt`).
 5. Write one line per file, `<lowercase hex SHA-256>  <path>` and a newline (two spaces, as `sha256sum` prints), and hash all the lines with SHA-256. The result is `sha256:` followed by that hash in lowercase hex.
 
-Every hashed file must be text: valid UTF-8 with no NUL byte. A workflow is published as text, so a binary belongs in the image and data in `input_files/`. A binary file, a symbolic link, a name that is not valid UTF-8 or contains a newline, a file that cannot be read, or a job folder called `input_files`, `cwl`, `.git` or `@complete` fails the hash rather than being skipped. Folders count only through their files, so an empty folder changes nothing. Names that differ only in case can't both exist on a usual macOS or Windows folder, so a workflow that relies on them doesn't hash the same everywhere.
+Every hashed file must be text: valid UTF-8 with no NUL byte. A workflow is published as text, so a binary belongs in the image and data in `input_files/`. A binary file, a symbolic link, a name that is not valid UTF-8 or contains a newline, a file that cannot be read, or a job folder called `input_files`, `cwl`, `wdl`, `.git` or `@complete` fails the hash rather than being skipped. Folders count only through their files, so an empty folder changes nothing. Names that differ only in case can't both exist on a usual macOS or Windows folder, so a workflow that relies on them doesn't hash the same everywhere.
 
 Another implementation has to match this byte for byte. Sort the paths' UTF-8 bytes, not strings as JavaScript's default `sort` compares them (by UTF-16 code units, which differ above U+FFFF). Hash each file's raw bytes, not decoded text, which can drop a byte-order mark that silva hashes. Names are hashed as the filesystem returns them, with no Unicode normalisation, so the same name written in NFC and NFD hashes differently.
 
-The hash covers what defines the workflow, not everything a job could reach. A job runs with the whole copied folder at `/workspace`, so a script that reads `input_files/`, `cwl/` or `.git/` by absolute path reads files the hash leaves out.
+The hash covers what defines the workflow, not everything a job could reach. A job runs with the whole copied folder at `/workspace`, so a script that reads `input_files/`, `cwl/`, `wdl/` or `.git/` by absolute path reads files the hash leaves out.
 
 `silva run --json` reports the same hash, of the workflow folder just before the run copies it, as `contentHash` on its `started` and final `workflow` events, and refuses a workflow whose files can't be hashed. A run without `--json` doesn't hash.
 
