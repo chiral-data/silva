@@ -8,11 +8,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn silva_bin() -> PathBuf {
-    // Set by cargo for integration tests, so this doesn't depend on where
-    // cargo puts the test executables, which Rust 1.100 changed.
-    PathBuf::from(env!("CARGO_BIN_EXE_silva"))
-}
+mod common;
+use common::silva_bin;
 
 fn available(program: &str, arg: &str) -> bool {
     matches!(Command::new(program).arg(arg).output(), Ok(o) if o.status.success())

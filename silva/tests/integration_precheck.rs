@@ -8,12 +8,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Returns the path to the silva binary built by cargo
-fn silva_bin() -> PathBuf {
-    // Set by cargo for integration tests, so this doesn't depend on where
-    // cargo puts the test executables, which Rust 1.100 changed.
-    PathBuf::from(env!("CARGO_BIN_EXE_silva"))
-}
+mod common;
+use common::silva_bin;
 
 /// Returns the path to a precheck test fixture workflow
 fn fixture_path(name: &str) -> PathBuf {

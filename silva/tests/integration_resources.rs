@@ -8,20 +8,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Returns the path to the silva binary built by cargo
-fn silva_bin() -> PathBuf {
-    // Set by cargo for integration tests, so this doesn't depend on where
-    // cargo puts the test executables, which Rust 1.100 changed.
-    PathBuf::from(env!("CARGO_BIN_EXE_silva"))
-}
-
-/// Whether a Docker daemon is reachable; callers skip themselves when it isn't.
-fn docker_available() -> bool {
-    matches!(
-        Command::new("docker").arg("info").output(),
-        Ok(o) if o.status.success()
-    )
-}
+mod common;
+use common::{docker_available, silva_bin};
 
 /// Runs `silva run` on a fixture: (success, combined output).
 fn run_fixture(name: &str) -> (bool, String) {
