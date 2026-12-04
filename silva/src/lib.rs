@@ -5,6 +5,7 @@ use ratatui::Terminal;
 
 pub mod app;
 pub mod components;
+pub mod content_hash;
 pub mod events;
 pub mod export;
 pub mod headless;

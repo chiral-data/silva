@@ -9,9 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `silva hash <workflow>` (#149) prints a SHA-256 content hash of the workflow's files, so a tool holding them can check that a run report belongs to exactly those files and not to an earlier version. `silva hash --json` adds every file it covers, with its own hash and size. Needs no Docker.
+
+  Sample inputs (`input_files/`) and the export folders `cwl/` and `wdl/` are left out, and so are the files git, macOS and Windows add on their own: the top-level `.git`, and `.DS_Store` and `Thumbs.db` files outside the run folders. The folders a run fills, `@complete/` and each top-level folder's `inputs/` and `outputs/`, are left out too but must hold no files, because a run would use them, so the hash fails rather than miss them. Every hashed file must be text (valid UTF-8, no NUL byte). Paths are `/`-separated on every platform and sorted by their UTF-8 bytes, and file bytes are hashed as they are, so CRLF line endings change the hash. A binary file, a symbolic link, or a job named `input_files`, `cwl`, `wdl`, `.git` or `@complete` fails the hash rather than being followed or skipped. `doc/format.md` gives the exact rule and a worked example.
+
+  `silva run --json` reports the same hash as `contentHash` on its `started` and final `workflow` events, and its final event gains `results`: each job's `passed`, `failed` (with `error`) or `skipped` (with `reason`). A `--json` run refuses a workflow it can't hash, such as one with a binary file outside `input_files/`, `cwl/` and `wdl/`. A run without `--json` doesn't hash and is unchanged.
+
 - `silva export --cwl <workflow>` (#123) writes the workflow as CWL v1.2, so cwltool, Toil or another CWL runner can run it: `workflow.cwl` plus one tool per job, as JSON, in `<workflow>/cwl/` or `-o <dir>`. Each tool runs a generated bash script that does what silva does around a job: stage `inputs/` from dependency outputs or `input_files/`, run `pre`, `run` and `post`, and collect `outputs`. So the data flow is the same, including an empty `inputs` copying everything and the first dependency winning a name. The CWL passes whole folders rather than typed files. `timeout` becomes `ToolTimeLimit`, `[resources]` becomes `ResourceRequirement`, and `gpu = "required"` becomes cwltool's CUDA hint. `retry`, which CWL can't express, is dropped with a warning, as are `env_passthrough` and local `apps/` images, which export with instructions. Image files (`.tar`, `.sif`) and anything `silva run` would refuse are refused. CI installs cwltool and runs three exported fixtures, comparing each job's outputs with `silva run`'s.
 
 - `silva export --wdl <workflow>` (#124) writes the workflow as WDL 1.2, so miniwdl or Sprocket can run it: `workflow.wdl`, a task per job plus the workflow, and `inputs.json` naming the job folders by absolute path, in `<workflow>/wdl/` or `-o <dir>`. Each task runs the same generated bash script as the CWL export, so the data flow is identical. WDL 1.2 is needed for `Directory`, which carries job folders and dependency outputs whole; Cromwell and Terra, which don't run 1.2, can't run the export. Params become `env` task inputs. `retry` becomes `max_retries`, though the runner re-runs the whole task without silva's backoff. `[resources]` becomes `requirements`. `timeout`, which WDL can't express, is dropped with a warning. A param or job name WDL can't carry as an identifier is refused. `--cwl` and `--wdl` are mutually exclusive. CI installs miniwdl and runs three exported fixtures against `silva run`'s outputs; miniwdl runs tasks in a single-node Docker swarm, which its first run turns on.
+
+### Fixed
+
+- A `silva run --json` refused before it starts (a failed check, no jobs, a file that can't be hashed) now ends with a `failed` `workflow` event carrying the `error`. It used to print nothing on stdout, only exit with `1`.
 
 ## [0.6.0]
 

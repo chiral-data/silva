@@ -101,6 +101,25 @@ enum Command {
         json: bool,
     },
 
+    /// Print the content hash of a workflow folder, without running it
+    ///
+    /// The same hash `silva run --json` reports, so a tool holding a
+    /// workflow's files can check that a run report belongs to exactly those
+    /// files. Sample inputs (`input_files/`), `cwl/` and the files git, macOS
+    /// and Windows add (the top-level `.git`, `.DS_Store`, `Thumbs.db`) are
+    /// left out, and
+    /// every other file must be text; doc/format.md has the exact rule. Needs
+    /// no Docker.
+    Hash {
+        /// Path to the workflow folder
+        #[arg(value_name = "WORKFLOW_PATH")]
+        path: PathBuf,
+
+        /// Emit the hash and every file it covers as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Print the JSON Schema for workflow.toml or job.toml
     ///
     /// Generated from the same structs silva parses with, so it never drifts
@@ -183,6 +202,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     // Offline for the same reason as validation.
+    if let Some(Command::Hash { path, json }) = &args.command {
+        match silva::content_hash::hash_workflow(path) {
+            Ok(content) => {
+                if *json {
+                    println!("{}", content.to_json());
+                } else {
+                    println!("{}", content.hash);
+                }
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("Cannot hash the workflow: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // Offline for the same reason as validation.
     if let Some(Command::Schema { kind }) = args.command {
         print!(
             "{}",
@@ -257,7 +294,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // deprecated alias kept for existing scripts.
     let (workflow_path, env) = match args.command {
         Some(Command::Run { path, env, .. }) => (Some(path), env),
-        Some(Command::Validate { .. } | Command::Schema { .. } | Command::Export { .. }) => {
+        Some(
+            Command::Validate { .. }
+            | Command::Hash { .. }
+            | Command::Schema { .. }
+            | Command::Export { .. },
+        ) => {
             unreachable!("handled above")
         }
         None => {

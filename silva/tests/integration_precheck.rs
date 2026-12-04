@@ -150,3 +150,38 @@ fn test_newer_minor_schema_version_notes_and_continues() {
         "Should arrive as a note event under --json. Stdout:\n{stdout}"
     );
 }
+
+#[test]
+fn test_a_refused_json_run_still_reports_its_hash() {
+    // Hashing comes first, so a run a later check refuses still says which
+    // files it looked at, in its one final `workflow` event.
+    let (success, stdout, _) = silva_run("schema-minor", true);
+    assert!(!success, "The fixture has no input_files/ folder");
+
+    let finals: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "workflow")
+        .collect();
+    assert_eq!(finals.len(), 1, "One workflow event. Stdout:\n{stdout}");
+    let event = &finals[0];
+    assert_eq!(event["status"], "failed");
+    assert!(
+        event["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("input_files")),
+        "Should say why. Stdout:\n{stdout}"
+    );
+
+    let hashed = Command::new(silva_bin())
+        .arg("hash")
+        .arg(fixture_path("schema-minor"))
+        .output()
+        .expect("Failed to run silva hash");
+    let expected = String::from_utf8_lossy(&hashed.stdout).trim().to_string();
+    assert!(
+        expected.starts_with("sha256:"),
+        "silva hash printed {expected}"
+    );
+    assert_eq!(event["contentHash"], expected.as_str());
+}

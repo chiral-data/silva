@@ -203,6 +203,38 @@ WDL 1.2 is required for `Directory`, which carries job folders and dependency ou
 
 miniwdl runs tasks as Docker swarm services: its first run turns on a single-node swarm (`docker swarm init`) on the host it runs on.
 
+## Content hash
+
+`silva hash <workflow>` prints a SHA-256 hash of the workflow's files, and `--json` adds every file it covers with that file's own hash and size. It needs no Docker and no network. A tool that holds a workflow's files can recompute the hash and compare it with a run report, to check that the report belongs to exactly those files (`content_hash.rs`).
+
+The rule:
+
+1. Take every regular file under the workflow folder, except:
+   - anything in the top-level `input_files/` (the sample inputs), `cwl/` and `wdl/` (the default outputs of `silva export --cwl` and `--wdl`), which are ignored, so exporting a workflow doesn't change its hash;
+   - files git and the operating system add on their own, never part of a workflow and not text, also ignored: the top-level `.git` (a repository's folder, or the file a submodule has), and any regular file named `.DS_Store` (macOS adds one to a folder opened in Finder) or `Thumbs.db` (Windows), except in the folders a run fills, below;
+   - the folders a run fills: the top-level `@complete/` and each top-level folder's `inputs/` and `outputs/`. These may exist, but must hold no files: a run copies what it finds there and uses it (a job's dependents receive all of its `outputs/`), so the hash fails rather than leave such files out. A top-level `inputs/` folder, or an `outputs/` folder deeper down, is hashed like any other.
+2. Name each file by its path relative to the workflow folder, with `/` between components on every platform.
+3. Hash each file's bytes with SHA-256, as they are. Line endings are not normalised: a `run.sh` with CRLF line endings is a different script to bash, so it has a different hash. A Git checkout with `core.autocrlf` on Windows therefore hashes differently; a `.gitattributes` with `* text eol=lf` avoids that.
+4. Sort the files by path, comparing the paths' UTF-8 bytes (so `C.txt` sorts before `a.txt`, and `b.txt` before `b/c.txt`).
+5. Write one line per file, `<lowercase hex SHA-256>  <path>` and a newline (two spaces, as `sha256sum` prints), and hash all the lines with SHA-256. The result is `sha256:` followed by that hash in lowercase hex.
+
+Every hashed file must be text: valid UTF-8 with no NUL byte. A workflow is published as text, so a binary belongs in the image and data in `input_files/`. A binary file, a symbolic link, a name that is not valid UTF-8 or contains a newline, a file that cannot be read, or a job folder called `input_files`, `cwl`, `wdl`, `.git` or `@complete` fails the hash rather than being skipped. Folders count only through their files, so an empty folder changes nothing. Names that differ only in case can't both exist on a usual macOS or Windows folder, so a workflow that relies on them doesn't hash the same everywhere.
+
+Another implementation has to match this byte for byte. Sort the paths' UTF-8 bytes, not strings as JavaScript's default `sort` compares them (by UTF-16 code units, which differ above U+FFFF). Hash each file's raw bytes, not decoded text, which can drop a byte-order mark that silva hashes. Names are hashed as the filesystem returns them, with no Unicode normalisation, so the same name written in NFC and NFD hashes differently.
+
+The hash covers what defines the workflow, not everything a job could reach. A job runs with the whole copied folder at `/workspace`, so a script that reads `input_files/`, `cwl/`, `wdl/` or `.git/` by absolute path reads files the hash leaves out.
+
+`silva run --json` reports the same hash, of the workflow folder just before the run copies it, as `contentHash` on its `started` and final `workflow` events, and refuses a workflow whose files can't be hashed. A run without `--json` doesn't hash.
+
+For example, a folder holding only `.chiral/workflow.toml` (`name = "demo"` and a newline) and `job/run.sh` (`echo hi` and a newline) hashes these two lines:
+
+```
+2364dc3e3b8f6ec3e7c237a77e86b3f85a06633f6d60cd78300dc62c639397d4  .chiral/workflow.toml
+ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e  job/run.sh
+```
+
+and its content hash is `sha256:bd9b431bb92f63c37ef8a84f9bff7935e1f3cfa73edd12fcfaea62136892fa01`. On macOS the same value comes from `find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r p; do shasum -a 256 "$p"; done | shasum -a 256`, run in a folder with nothing excluded in it and no backslash in a file name (`shasum` escapes those). On Linux, `sha256sum` in place of `shasum -a 256` prints the same lines.
+
 ## Exit codes
 
 | Command | Code | Meaning |
@@ -212,3 +244,5 @@ miniwdl runs tasks as Docker swarm services: its first run turns on a single-nod
 | | `130` | cancelled with a second Ctrl-C |
 | `silva validate` | `0` | no findings |
 | | `1` | at least one finding |
+| `silva hash` | `0` | the hash was printed |
+| | `1` | the path is not a folder, a file could not be hashed, or a folder a run fills holds files |

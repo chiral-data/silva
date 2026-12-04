@@ -106,6 +106,14 @@ pub struct Emitter {
     /// executor reports `Completed` once per script, which is progress rather
     /// than a job finishing.
     last_status: Option<(usize, &'static str)>,
+    /// The workflow's content hash (#149), reported on the `workflow` events.
+    content_hash: Option<String>,
+    /// Each job's result, in the order the run settled them, for the final
+    /// `workflow` event: one place to read the whole run's outcome.
+    results: Vec<serde_json::Value>,
+    /// Whether the final `workflow` event has been written, so a run refused
+    /// before it starts can still end with one.
+    finished: bool,
 }
 
 impl Emitter {
@@ -115,11 +123,19 @@ impl Emitter {
             format,
             current_job: None,
             last_status: None,
+            content_hash: None,
+            results: Vec::new(),
+            finished: false,
         }
     }
 
     pub fn is_json(&self) -> bool {
         self.format == OutputFormat::Json
+    }
+
+    /// The content hash of the files this run uses (#149).
+    pub fn set_content_hash(&mut self, hash: String) {
+        self.content_hash = Some(hash);
     }
 
     fn write(&self, value: serde_json::Value) {
@@ -178,6 +194,7 @@ impl Emitter {
                 "status": "started",
                 "workflow": workflow_name,
                 "jobs": execution_order,
+                "contentHash": self.content_hash,
                 "at": Self::now(),
             }));
             return;
@@ -282,6 +299,12 @@ impl Emitter {
         if !self.is_json() {
             return;
         }
+        self.results.push(serde_json::json!({
+            "job": job,
+            "index": index,
+            "result": if failed { "failed" } else { "passed" },
+            "error": error,
+        }));
         self.write(serde_json::json!({
             "event": "job",
             "job": job,
@@ -294,10 +317,16 @@ impl Emitter {
 
     /// Jobs the run never reached. Without this they are simply absent, and a
     /// caller cannot tell "never ran" from "not part of this workflow".
-    pub fn job_skipped(&self, job: &str, index: usize, reason: &str) {
+    pub fn job_skipped(&mut self, job: &str, index: usize, reason: &str) {
         if !self.is_json() {
             return;
         }
+        self.results.push(serde_json::json!({
+            "job": job,
+            "index": index,
+            "result": "skipped",
+            "reason": reason,
+        }));
         self.write(serde_json::json!({
             "event": "job",
             "job": job,
@@ -312,13 +341,16 @@ impl Emitter {
     /// or failing on its own. Kept distinct from [`Emitter::workflow_finished`]
     /// so a consumer reading the event stream can tell a deliberate interrupt
     /// apart from a crash instead of just seeing the stream stop mid-job.
-    pub fn workflow_cancelled(&self, output_dir: &Path) {
+    pub fn workflow_cancelled(&mut self, output_dir: &Path) {
         if self.is_json() {
+            self.finished = true;
             self.write(serde_json::json!({
                 "event": "workflow",
                 "status": "cancelled",
                 "error": serde_json::Value::Null,
                 "outputDir": output_dir.display().to_string(),
+                "contentHash": self.content_hash,
+                "results": self.results,
                 "at": Self::now(),
             }));
             return;
@@ -331,15 +363,10 @@ impl Emitter {
         println!("  (You can inspect this folder to debug the issue)");
     }
 
-    pub fn workflow_finished(&self, result: &Result<(), String>, output_dir: &Path) {
+    pub fn workflow_finished(&mut self, result: &Result<(), String>, output_dir: &Path) {
         if self.is_json() {
-            self.write(serde_json::json!({
-                "event": "workflow",
-                "status": if result.is_ok() { "completed" } else { "failed" },
-                "error": result.as_ref().err(),
-                "outputDir": output_dir.display().to_string(),
-                "at": Self::now(),
-            }));
+            self.finished = true;
+            self.write(self.finished_event(result, output_dir));
             return;
         }
 
@@ -358,6 +385,43 @@ impl Emitter {
                 println!("  (You can inspect this folder to debug the issue)");
             }
         }
+    }
+
+    fn finished_event(&self, result: &Result<(), String>, output_dir: &Path) -> serde_json::Value {
+        serde_json::json!({
+            "event": "workflow",
+            "status": if result.is_ok() { "completed" } else { "failed" },
+            "error": result.as_ref().err(),
+            "outputDir": output_dir.display().to_string(),
+            "contentHash": self.content_hash,
+            "results": self.results,
+            "at": Self::now(),
+        })
+    }
+
+    /// The run was refused before it started (a failed check, no jobs, a file
+    /// that can't be hashed). Without this a `--json` caller saw no output at
+    /// all, only the exit code. Does nothing once a final event was written.
+    pub fn workflow_refused(&mut self, error: &str) {
+        if let Some(event) = self.refusal(error) {
+            self.finished = true;
+            self.write(event);
+        }
+    }
+
+    fn refusal(&self, error: &str) -> Option<serde_json::Value> {
+        if !self.is_json() || self.finished {
+            return None;
+        }
+        Some(serde_json::json!({
+            "event": "workflow",
+            "status": "failed",
+            "error": error,
+            "outputDir": serde_json::Value::Null,
+            "contentHash": self.content_hash,
+            "results": self.results,
+            "at": Self::now(),
+        }))
     }
 }
 
@@ -414,6 +478,70 @@ mod tests {
         assert!(!emitter.should_report_phase(0, &JobStatus::Completed));
         assert!(!emitter.should_report_phase(0, &JobStatus::Failed));
         set_json_mode(false);
+    }
+
+    #[test]
+    #[serial]
+    fn the_final_event_lists_each_jobs_result() {
+        let mut emitter = Emitter::new(OutputFormat::Json);
+        emitter.job_finished("01-a", 0, false, None);
+        emitter.job_finished("02-b", 1, true, Some("Script 'run.sh' failed"));
+        emitter.job_skipped("03-c", 2, "an earlier job failed");
+        assert_eq!(
+            emitter.results,
+            vec![
+                serde_json::json!({ "job": "01-a", "index": 0, "result": "passed", "error": null }),
+                serde_json::json!({ "job": "02-b", "index": 1, "result": "failed", "error": "Script 'run.sh' failed" }),
+                serde_json::json!({ "job": "03-c", "index": 2, "result": "skipped", "reason": "an earlier job failed" }),
+            ]
+        );
+        set_json_mode(false);
+    }
+
+    #[test]
+    #[serial]
+    fn the_final_event_carries_the_hash_and_the_results() {
+        let mut emitter = Emitter::new(OutputFormat::Json);
+        emitter.set_content_hash("sha256:abc".to_string());
+        emitter.job_finished("01-a", 0, false, None);
+        let event = emitter.finished_event(&Ok(()), Path::new("/tmp/run"));
+        assert_eq!(event["status"], "completed");
+        assert_eq!(event["contentHash"], "sha256:abc");
+        assert_eq!(event["results"][0]["result"], "passed");
+        assert_eq!(event["outputDir"], "/tmp/run");
+        set_json_mode(false);
+    }
+
+    #[test]
+    #[serial]
+    fn a_refused_run_reports_why_and_its_hash() {
+        let mut emitter = Emitter::new(OutputFormat::Json);
+        emitter.set_content_hash("sha256:abc".to_string());
+        let event = emitter.refusal("No jobs found in workflow").unwrap();
+        assert_eq!(event["event"], "workflow");
+        assert_eq!(event["status"], "failed");
+        assert_eq!(event["error"], "No jobs found in workflow");
+        assert_eq!(event["contentHash"], "sha256:abc");
+        assert!(event["outputDir"].is_null());
+        set_json_mode(false);
+    }
+
+    #[test]
+    #[serial]
+    fn a_run_that_already_ended_is_not_refused_again() {
+        let mut emitter = Emitter::new(OutputFormat::Json);
+        emitter.workflow_finished(&Err("Workflow failed".to_string()), Path::new("/tmp/x"));
+        assert!(emitter.refusal("Workflow failed").is_none());
+        set_json_mode(false);
+    }
+
+    #[test]
+    #[serial]
+    fn a_human_run_records_and_refuses_nothing() {
+        let mut emitter = Emitter::new(OutputFormat::Human);
+        emitter.job_finished("01-a", 0, false, None);
+        assert!(emitter.results.is_empty());
+        assert!(emitter.refusal("x").is_none());
     }
 
     #[test]

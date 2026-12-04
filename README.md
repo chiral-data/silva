@@ -139,22 +139,28 @@ happens, so a script, a CI job or another tool can follow a run without
 scraping prose:
 
 ```json
-{"event":"workflow","status":"started","workflow":"Protein Pocket Analysis","jobs":["01-download","02-pocket"],"at":"..."}
+{"event":"workflow","status":"started","workflow":"Protein Pocket Analysis","jobs":["01-download","02-pocket"],"contentHash":"sha256:...","at":"..."}
 {"event":"job","job":"01-download","index":0,"status":"pulling_image","at":"..."}
 {"event":"log","job":"01-download","index":0,"stream":"stdout","text":"Downloading 3 PDB file(s)","at":"..."}
 {"event":"job","job":"01-download","index":0,"status":"completed","error":null,"at":"..."}
 {"event":"job","job":"02-pocket","index":1,"status":"failed","error":"Script 'run.sh' failed with exit code 1","at":"..."}
-{"event":"workflow","status":"failed","error":"Workflow failed","outputDir":"/tmp/silva-...","at":"..."}
+{"event":"workflow","status":"failed","error":"Workflow failed","outputDir":"/tmp/silva-...","contentHash":"sha256:...","results":[{"job":"01-download","index":0,"result":"passed","error":null},{"job":"02-pocket","index":1,"result":"failed","error":"Script 'run.sh' failed with exit code 1"}],"at":"..."}
 ```
 
 Four event types:
 
 | `event` | |
 | --- | --- |
-| `workflow` | `started`, then `completed` or `failed` with the output folder |
+| `workflow` | `started`, then `completed`, `failed` or `cancelled` with the output folder, `contentHash` and `results`: one entry per job the run settled, `{job, index, result}` with `result` `passed` or `failed` (both with `error`, `null` when it passed) or `skipped` (with a `reason` instead). A run refused before it starts sends only a `failed` event, with the `error` and no output folder |
 | `job` | phase changes (`pulling_image`, `building_image`, `creating_container`, `running`), then exactly one terminal `completed` or `failed`; jobs an aborted run never reached are reported as `skipped` rather than omitted |
 | `log` | one container output line, attributed to its job and `stream` |
 | `note` | silva's own diagnostics, which would otherwise be bare text on the stream |
+
+`contentHash` is the workflow's content hash, the same value `silva hash
+<WORKFLOW_PATH>` prints, so a tool can check that a passing run belongs to
+exactly the files it holds (the rule is in [doc/format.md](doc/format.md#content-hash)).
+A `--json` run refuses a workflow whose files can't be hashed, such as one with
+a binary file outside `input_files/`, `cwl/` and `wdl/`.
 
 Every line on stdout is a JSON object, including diagnostics and warnings, so a
 consumer never has to skip unparseable lines — an automatic update reports
