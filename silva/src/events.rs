@@ -111,6 +111,9 @@ pub struct Emitter {
     /// Each job's result, in the order the run settled them, for the final
     /// `workflow` event: one place to read the whole run's outcome.
     results: Vec<serde_json::Value>,
+    /// How many jobs the run skipped, so a run that completed with skips is
+    /// never reported as a full pass (#150).
+    skipped: usize,
     /// Whether the final `workflow` event has been written, so a run refused
     /// before it starts can still end with one.
     finished: bool,
@@ -125,6 +128,7 @@ impl Emitter {
             last_status: None,
             content_hash: None,
             results: Vec::new(),
+            skipped: 0,
             finished: false,
         }
     }
@@ -315,9 +319,13 @@ impl Emitter {
         }));
     }
 
-    /// Jobs the run never reached. Without this they are simply absent, and a
+    /// Jobs the run did not run. Without this they are simply absent, and a
     /// caller cannot tell "never ran" from "not part of this workflow".
-    pub fn job_skipped(&mut self, job: &str, index: usize, reason: &str) {
+    /// `reason_code` is stable for a caller to match on (#150): `no-gpu`,
+    /// `upstream-skipped`, `upstream-failed` or `cancelled`; `reason` is for
+    /// people.
+    pub fn job_skipped(&mut self, job: &str, index: usize, reason: &str, reason_code: &str) {
+        self.skipped += 1;
         if !self.is_json() {
             return;
         }
@@ -326,6 +334,7 @@ impl Emitter {
             "index": index,
             "result": "skipped",
             "reason": reason,
+            "reasonCode": reason_code,
         }));
         self.write(serde_json::json!({
             "event": "job",
@@ -333,6 +342,7 @@ impl Emitter {
             "index": index,
             "status": "skipped",
             "reason": reason,
+            "reasonCode": reason_code,
             "at": Self::now(),
         }));
     }
@@ -372,6 +382,16 @@ impl Emitter {
 
         println!();
         match result {
+            Ok(()) if self.skipped > 0 => {
+                println!(
+                    "Workflow completed, with {} job{} skipped",
+                    self.skipped,
+                    if self.skipped == 1 { "" } else { "s" }
+                );
+                println!();
+                println!("Output folder: {}", output_dir.display());
+                println!("  (This folder will persist until you delete it manually)");
+            }
             Ok(()) => {
                 println!("Workflow completed successfully");
                 println!();
@@ -390,7 +410,13 @@ impl Emitter {
     fn finished_event(&self, result: &Result<(), String>, output_dir: &Path) -> serde_json::Value {
         serde_json::json!({
             "event": "workflow",
-            "status": if result.is_ok() { "completed" } else { "failed" },
+            // Skipped jobs never make a full pass: a caller checking for
+            // `completed` doesn't mistake a run with skips for one.
+            "status": match result {
+                Ok(()) if self.skipped > 0 => "completed_with_skips",
+                Ok(()) => "completed",
+                Err(_) => "failed",
+            },
             "error": result.as_ref().err(),
             "outputDir": output_dir.display().to_string(),
             "contentHash": self.content_hash,
@@ -486,14 +512,33 @@ mod tests {
         let mut emitter = Emitter::new(OutputFormat::Json);
         emitter.job_finished("01-a", 0, false, None);
         emitter.job_finished("02-b", 1, true, Some("Script 'run.sh' failed"));
-        emitter.job_skipped("03-c", 2, "an earlier job failed");
+        emitter.job_skipped("03-c", 2, "an earlier job failed", "upstream-failed");
         assert_eq!(
             emitter.results,
             vec![
                 serde_json::json!({ "job": "01-a", "index": 0, "result": "passed", "error": null }),
                 serde_json::json!({ "job": "02-b", "index": 1, "result": "failed", "error": "Script 'run.sh' failed" }),
-                serde_json::json!({ "job": "03-c", "index": 2, "result": "skipped", "reason": "an earlier job failed" }),
+                serde_json::json!({ "job": "03-c", "index": 2, "result": "skipped", "reason": "an earlier job failed", "reasonCode": "upstream-failed" }),
             ]
+        );
+        set_json_mode(false);
+    }
+
+    #[test]
+    #[serial]
+    fn a_run_with_skips_completes_with_skips_never_as_a_full_pass() {
+        let mut emitter = Emitter::new(OutputFormat::Json);
+        emitter.job_finished("01-cpu", 0, false, None);
+        emitter.job_skipped("02-gpu", 1, "no GPU", "no-gpu");
+        emitter.job_skipped("03-after", 2, "'02-gpu' was skipped", "upstream-skipped");
+        let event = emitter.finished_event(&Ok(()), Path::new("/tmp/run"));
+        assert_eq!(event["status"], "completed_with_skips");
+        assert_eq!(event["results"][1]["reasonCode"], "no-gpu");
+        assert_eq!(event["results"][2]["reasonCode"], "upstream-skipped");
+        // A failure is a failure, skips or not.
+        assert_eq!(
+            emitter.finished_event(&Err("x".to_string()), Path::new("/tmp/run"))["status"],
+            "failed"
         );
         set_json_mode(false);
     }

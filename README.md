@@ -151,10 +151,29 @@ Four event types:
 
 | `event` | |
 | --- | --- |
-| `workflow` | `started`, then `completed`, `failed` or `cancelled` with the output folder, `contentHash` and `results`: one entry per job the run settled, `{job, index, result}` with `result` `passed` or `failed` (both with `error`, `null` when it passed) or `skipped` (with a `reason` instead). A run refused before it starts sends only a `failed` event, with the `error` and no output folder |
-| `job` | phase changes (`pulling_image`, `building_image`, `creating_container`, `running`), then exactly one terminal `completed` or `failed`; jobs an aborted run never reached are reported as `skipped` rather than omitted |
+| `workflow` | `started`, then `completed`, `completed_with_skips`, `failed` or `cancelled` with the output folder, `contentHash` and `results`: one entry per job the run settled, `{job, index, result}` with `result` `passed` or `failed` (both with `error`, `null` when it passed) or `skipped` (with a `reason` and a `reasonCode` instead). A run refused before it starts sends only a `failed` event, with the `error` and no output folder |
+| `job` | phase changes (`pulling_image`, `building_image`, `creating_container`, `running`), then exactly one terminal `completed`, `failed` or `skipped`; a job the run didn't run is reported as `skipped` with its `reason` and `reasonCode` rather than omitted |
 | `log` | one container output line, attributed to its job and `stream` |
 | `note` | silva's own diagnostics, which would otherwise be bare text on the stream |
+
+A skipped job's `reasonCode` is stable for a caller to match on; `reason` is for
+people:
+
+| `reasonCode` | |
+| --- | --- |
+| `no-gpu` | it declares `gpu = "required"` and the host has no GPU runtime (only with `--skip-gpu-if-unavailable`, below) |
+| `upstream-skipped` | a job it depends on was skipped |
+| `upstream-failed` | an earlier job failed, which stops the run |
+| `cancelled` | the run was cancelled (Ctrl-C) before it got there |
+
+`silva run --skip-gpu-if-unavailable` lets a workflow with a `gpu = "required"`
+job be test-run on a machine without a GPU. Without it, the run is refused
+before the first job, as before. With it, on a host with no GPU runtime, each
+such job is skipped (`no-gpu`), the jobs that depend on it are skipped too
+(`upstream-skipped`), and the rest run. A run that ends with any skip is
+`completed_with_skips`, never `completed`, so a caller can't mistake it for a
+full pass; it still exits `0`. silva doesn't decide whether a skip is
+acceptable: the caller does.
 
 `contentHash` is the workflow's content hash, the same value `silva hash
 <WORKFLOW_PATH>` prints, so a tool can check that a passing run belongs to

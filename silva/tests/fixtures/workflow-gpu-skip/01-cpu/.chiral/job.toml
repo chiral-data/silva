@@ -1,0 +1,8 @@
+name = "01-cpu"
+description = "d"
+
+[container]
+image = "ubuntu:latest"
+
+[scripts]
+run = "run.sh"

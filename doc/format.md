@@ -62,14 +62,14 @@ For each job (`DockerExecutor::run_job`):
 - Scripts run in this order: `pre`, `run`, `post`, with defaults `pre_run.sh`, `run.sh` and `post_run.sh`. Each value is a **file name** relative to the job folder, not a command.
 - A script is fed to `/bin/bash` with working directory `/workspace/<job>` (`exec_script`). It needs no execute bit, its shebang is ignored, and CRLF line endings are stripped. The image must provide `/bin/bash`.
 - A missing `pre` or `post` file is skipped. A missing `run` file is refused before anything runs (below), unless its path is absolute, in which case it names a file inside the image.
-- The first script that exits non-zero fails the job, skips the job's remaining scripts and its output collection, and stops the workflow. Jobs not yet run are reported as skipped.
+- The first script that exits non-zero fails the job, skips the job's remaining scripts and its output collection, and stops the workflow. Jobs not yet run are reported as skipped, with `reasonCode` `upstream-failed`.
 - **`retry`** (0–10) re-runs `run` after it exits non-zero or times out, waiting 10 s before the second attempt and doubling each time (10, 20, 40 …). `pre` and `post` are never retried. The job folder is not reset between attempts, so `run` must cope with what a failed attempt left behind. Outputs are collected only after the attempt that succeeds. A cancel is never retried.
 - **`timeout`** (a whole number with `s`, `m` or `h`, e.g. `"30m"`) limits each attempt of `run`. Docker can't stop an exec, so an attempt that runs over has its container removed, and the next attempt or job starts a fresh one.
 - **`[resources]`** limits the job's container. Every field is optional.
   - `cpus` may be fractional and must be at least 0.01. More CPUs than the host has is rejected by Docker when the container is created.
   - `memory` is a whole number with `k`, `m` or `g`, in binary units. Swap is capped at the same value, so there is no swap on top. A host without swap accounting can't apply that cap, and silva logs a warning.
   - A `cpus` or `memory` limit that Docker accepts but doesn't apply fails the job: silva inspects each new container and compares.
-  - `gpu` is `"auto"` (the default), `"required"` or `"none"`. `auto` passes the GPU through when the host has a GPU runtime and the image is built for one (CUDA or ROCm environment markers). `required` always passes it through, and a host with no GPU runtime refuses the workflow before the first job (`check_gpu_required`). `none` never passes it through. The old `use_gpu` key is ignored, and `silva validate` notes it.
+  - `gpu` is `"auto"` (the default), `"required"` or `"none"`. `auto` passes the GPU through when the host has a GPU runtime and the image is built for one (CUDA or ROCm environment markers). `required` always passes it through, and a host with no GPU runtime refuses the workflow before the first job (`check_gpu_required`), unless `silva run --skip-gpu-if-unavailable` skips that job and the jobs that depend on it instead (README, "Machine-Readable Runs"). `none` never passes it through. The old `use_gpu` key is ignored, and `silva validate` notes it.
 
 Three conventions are enforced before anything runs, by `silva run`, the TUI and `silva validate`:
 
@@ -239,7 +239,7 @@ and its content hash is `sha256:bd9b431bb92f63c37ef8a84f9bff7935e1f3cfa73edd12fc
 
 | Command | Code | Meaning |
 | --- | --- | --- |
-| `silva run` | `0` | every job succeeded |
+| `silva run` | `0` | every job succeeded, or, with `--skip-gpu-if-unavailable`, every job that ran succeeded and the rest were skipped (`completed_with_skips`) |
 | | `1` | a job failed, a check failed, no jobs were found, a `-e` value was malformed, or the run was cancelled with one Ctrl-C |
 | | `130` | cancelled with a second Ctrl-C |
 | `silva validate` | `0` | no findings |
