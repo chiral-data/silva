@@ -9,17 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn silva_bin() -> PathBuf {
-    let mut path = std::env::current_exe()
-        .expect("Failed to get current exe path")
-        .parent()
-        .expect("Failed to get parent dir")
-        .parent()
-        .expect("Failed to get target dir")
-        .to_path_buf();
-    path.push("silva");
-    path
-}
+mod common;
+use common::silva_bin;
 
 fn available(program: &str, arg: &str) -> bool {
     matches!(Command::new(program).arg(arg).output(), Ok(o) if o.status.success())

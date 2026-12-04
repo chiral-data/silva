@@ -8,26 +8,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Returns the path to the silva binary built by cargo
-fn silva_bin() -> PathBuf {
-    let mut path = std::env::current_exe()
-        .expect("Failed to get current exe path")
-        .parent()
-        .expect("Failed to get parent dir")
-        .parent()
-        .expect("Failed to get target dir")
-        .to_path_buf();
-    path.push("silva");
-    path
-}
-
-/// Whether a Docker daemon is reachable; callers skip themselves when it isn't.
-fn docker_available() -> bool {
-    matches!(
-        Command::new("docker").arg("info").output(),
-        Ok(o) if o.status.success()
-    )
-}
+mod common;
+use common::{docker_available, silva_bin};
 
 /// Runs `silva run` on a fixture: (success, combined output).
 fn run_fixture(name: &str) -> (bool, String) {

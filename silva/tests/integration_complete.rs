@@ -10,19 +10,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Returns the path to the silva binary built by cargo
-fn silva_bin() -> PathBuf {
-    // cargo test builds the binary in the same target directory
-    let mut path = std::env::current_exe()
-        .expect("Failed to get current exe path")
-        .parent()
-        .expect("Failed to get parent dir")
-        .parent()
-        .expect("Failed to get target dir")
-        .to_path_buf();
-    path.push("silva");
-    path
-}
+mod common;
+use common::{docker_available, silva_bin};
 
 /// Returns the path to a test fixture workflow
 fn fixture_path(name: &str) -> PathBuf {
@@ -62,21 +51,6 @@ fn run_silva(fixture_name: &str) -> (bool, String, Option<PathBuf>) {
     });
 
     (output.status.success(), stdout, temp_path)
-}
-
-/// Whether a Docker daemon is reachable.
-///
-/// Callers must branch on this and return themselves. This used to be
-/// `require_docker()`, which called `std::process::exit(0)` when Docker was
-/// missing -- ending the whole test binary with a *success* status, so every
-/// remaining test in this file was silently never run and `cargo test` reported
-/// a pass. Five of the six tests here call it, so one absent daemon took four
-/// others down with it.
-fn docker_available() -> bool {
-    matches!(
-        Command::new("docker").arg("info").output(),
-        Ok(o) if o.status.success()
-    )
 }
 
 #[test]
