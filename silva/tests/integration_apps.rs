@@ -14,18 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Returns the path to the silva binary built by cargo.
-fn silva_bin() -> PathBuf {
-    let mut path = std::env::current_exe()
-        .expect("Failed to get current exe path")
-        .parent()
-        .expect("Failed to get parent dir")
-        .parent()
-        .expect("Failed to get target dir")
-        .to_path_buf();
-    path.push("silva");
-    path
-}
+mod common;
+use common::{docker_available, silva_bin};
 
 /// Returns the path to a fixture in the `workflow-apps` family.
 fn fixture_path(name: &str) -> PathBuf {
@@ -66,16 +56,6 @@ fn run_silva(fixture: &Path) -> (bool, String) {
     }
 
     (output.status.success(), combined)
-}
-
-/// Whether a Docker daemon is reachable. Callers must branch on this and return
-/// themselves -- see the note in `integration_complete.rs` for why this is not
-/// an `exit(0)`.
-fn docker_available() -> bool {
-    matches!(
-        Command::new("docker").arg("info").output(),
-        Ok(o) if o.status.success()
-    )
 }
 
 /// The image ID for `tag`, or `None` when no such image exists locally.

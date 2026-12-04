@@ -8,18 +8,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Returns the path to the silva binary built by cargo
-fn silva_bin() -> PathBuf {
-    let mut path = std::env::current_exe()
-        .expect("Failed to get current exe path")
-        .parent()
-        .expect("Failed to get parent dir")
-        .parent()
-        .expect("Failed to get target dir")
-        .to_path_buf();
-    path.push("silva");
-    path
-}
+mod common;
+use common::silva_bin;
 
 /// Returns the path to a precheck test fixture workflow
 fn fixture_path(name: &str) -> PathBuf {
