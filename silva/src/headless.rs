@@ -3,10 +3,10 @@
 //! This module provides functionality to run workflows without the TUI,
 //! outputting logs directly to stdout/stderr.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use tempfile::TempDir;
@@ -29,6 +29,9 @@ use crate::events::{Emitter, OutputFormat};
 ///   every job's container exec environment, independent of `env_passthrough`
 /// * `output` - human text, or newline-delimited JSON events for a caller
 ///   driving the run programmatically
+/// * `skip_gpu_if_unavailable` - on a host with no GPU runtime, skip the jobs
+///   that declare `gpu = "required"` and the jobs that depend on them, rather
+///   than refusing the run (#150)
 ///
 /// # Returns
 ///
@@ -38,9 +41,16 @@ pub async fn run_workflow(
     workflow_path: &Path,
     cli_env_vars: &[String],
     output: OutputFormat,
+    skip_gpu_if_unavailable: bool,
 ) -> Result<(), String> {
     let mut emitter = Emitter::new(output);
-    let result = run_workflow_with(&mut emitter, workflow_path, cli_env_vars).await;
+    let result = run_workflow_with(
+        &mut emitter,
+        workflow_path,
+        cli_env_vars,
+        skip_gpu_if_unavailable,
+    )
+    .await;
     // A run refused before it started still ends with a `workflow` event, so a
     // `--json` caller learns why rather than seeing an empty stream.
     if let Err(e) = &result {
@@ -53,6 +63,7 @@ async fn run_workflow_with(
     emitter: &mut Emitter,
     workflow_path: &Path,
     cli_env_vars: &[String],
+    skip_gpu_if_unavailable: bool,
 ) -> Result<(), String> {
     // Validate workflow path
     let workflow_path = workflow_path
@@ -191,6 +202,12 @@ async fn run_workflow_with(
         .map(|(idx, job)| (job.name.clone(), idx))
         .collect();
 
+    // Jobs the run skips instead of running (#150), with why. The executor
+    // decides them before anything runs; the reporting side reports them once
+    // the run ends.
+    let skips: Arc<Mutex<HashMap<String, Skip>>> = Arc::default();
+    let skips_for_run = Arc::clone(&skips);
+
     // The reporting side needs these after the executor task takes ownership.
     let job_index_by_name = job_name_to_idx.clone();
     let jobs_len = jobs.len();
@@ -216,29 +233,64 @@ async fn run_workflow_with(
             }
         };
         docker_executor.detect_host_gpu().await;
-        if let Err(e) =
-            crate::precheck::check_gpu_required(&sorted_jobs_clone, docker_executor.host_has_gpu())
+        // With the flag, a required-GPU job on a host without one is skipped
+        // rather than refusing the whole run (#150).
+        let no_gpu: HashSet<String> = if skip_gpu_if_unavailable && !docker_executor.host_has_gpu()
         {
-            let log_line = LogLine::new(LogSource::Stderr, e.clone());
-            let _ = tx.send((0, JobStatus::Failed, log_line)).await;
-            let _ = tx
-                .send((jobs_len, JobStatus::Failed, LogLine::empty()))
-                .await;
-            return Err(e);
-        }
+            crate::precheck::gpu_required_jobs(&sorted_jobs_clone)
+                .into_iter()
+                .collect()
+        } else {
+            if let Err(e) = crate::precheck::check_gpu_required(
+                &sorted_jobs_clone,
+                docker_executor.host_has_gpu(),
+            ) {
+                let log_line = LogLine::new(LogSource::Stderr, e.clone());
+                let _ = tx.send((0, JobStatus::Failed, log_line)).await;
+                let _ = tx
+                    .send((jobs_len, JobStatus::Failed, LogLine::empty()))
+                    .await;
+                return Err(e);
+            }
+            HashSet::new()
+        };
 
-        // Build the local app images this workflow ships in apps/, if any.
+        // Every skip, decided before anything runs (jobs are in execution
+        // order, so each one's dependencies are already decided). The
+        // reporting side reads them once the run ends.
+        let mut planned: HashMap<String, Skip> = HashMap::new();
+        for job in sorted_jobs_clone.iter() {
+            let dependencies = workflow_metadata.get_job_dependencies(&job.name);
+            if let Some(skip) = plan_skip(&job.name, dependencies, &no_gpu, &planned) {
+                planned.insert(job.name.clone(), skip);
+            }
+        }
+        *skips_for_run.lock().unwrap() = planned.clone();
+        let to_run: Vec<JobFolder> = sorted_jobs_clone
+            .iter()
+            .filter(|job| !planned.contains_key(&job.name))
+            .cloned()
+            .collect();
+        // Image build lines belong to the first job that runs: a skipped job
+        // that received them would be reported as having run.
+        let first_to_run = to_run
+            .first()
+            .map(|job| *job_name_to_idx.get(&job.name).unwrap())
+            .unwrap_or(0);
+        docker_executor.set_job_idx(first_to_run);
+
+        // Build the local app images this workflow ships in apps/, if any,
+        // for the jobs that run: a skipped job needs no image.
         // Their tags exist in no registry, so pulling cannot satisfy them.
         // The build context is the source folder, not the temp copy, so a
         // .dockerignore or symlink behaves as authored.
-        let local_apps =
-            crate::components::workflow::apps_to_build(&source_workflow_path, &sorted_jobs_clone);
+        let local_apps = crate::components::workflow::apps_to_build(&source_workflow_path, &to_run);
         if let Err(e) = docker_executor.ensure_local_app_images(&local_apps).await {
             let log_line = LogLine::new(
                 LogSource::Stderr,
                 format!("Local app image build failed: {e}"),
             );
-            let _ = tx.send((0, JobStatus::Failed, log_line)).await;
+            let _ = tx.send((first_to_run, JobStatus::Failed, log_line)).await;
             let _ = tx
                 .send((jobs_len, JobStatus::Failed, LogLine::empty()))
                 .await;
@@ -250,6 +302,12 @@ async fn run_workflow_with(
 
         for job in sorted_jobs_clone.iter() {
             let idx = *job_name_to_idx.get(&job.name).unwrap();
+
+            if let Some(skip) = planned.get(&job.name) {
+                // A `note` event under --json, beside the job's `skipped` one.
+                crate::note!("Skipping '{}': {}", job.name, skip.reason);
+                continue;
+            }
 
             match job.load_meta() {
                 Ok(config) => {
@@ -461,19 +519,26 @@ async fn run_workflow_with(
         finished.push(open_name);
     }
 
-    // Anything left in the execution order never ran. Reported explicitly:
-    // absence cannot be told apart from "not part of this workflow".
-    if workflow_result.is_err() {
-        // A Ctrl-C ends the run through the same path as a failure, but the
-        // jobs it never reached were not skipped because of one.
-        let reason = if cancelled.load(Ordering::SeqCst) {
-            "the run was cancelled"
-        } else {
-            "an earlier job failed"
-        };
-        for name in execution_order.iter().filter(|n| !finished.contains(n)) {
-            let idx = job_index_by_name.get(name).copied().unwrap_or(0);
-            emitter.job_skipped(name, idx, reason);
+    // Anything left in the execution order didn't run. Reported explicitly:
+    // absence cannot be told apart from "not part of this workflow". A job the
+    // executor skipped says why; one a failure or Ctrl-C stopped the run
+    // before says that.
+    let planned = skips.lock().unwrap().clone();
+    // A Ctrl-C ends the run through the same path as a failure, but the jobs
+    // it never reached were not skipped because of one.
+    let (stopped_reason, stopped_code) = if cancelled.load(Ordering::SeqCst) {
+        ("the run was cancelled", "cancelled")
+    } else {
+        ("an earlier job failed", "upstream-failed")
+    };
+    for name in execution_order.iter().filter(|n| !finished.contains(n)) {
+        let idx = job_index_by_name.get(name).copied().unwrap_or(0);
+        match planned.get(name) {
+            Some(skip) => emitter.job_skipped(name, idx, &skip.reason, skip.code),
+            None if workflow_result.is_err() => {
+                emitter.job_skipped(name, idx, stopped_reason, stopped_code)
+            }
+            None => {}
         }
     }
 
@@ -494,6 +559,40 @@ async fn run_workflow_with(
     emitter.workflow_finished(&workflow_result, &temp_path);
 
     workflow_result
+}
+
+/// Why a job is skipped rather than run (#150).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Skip {
+    /// For people.
+    pub reason: String,
+    /// Stable, for a caller to match on.
+    pub code: &'static str,
+}
+
+/// Whether `job` is skipped rather than run: it needs a GPU this host doesn't
+/// have (`no_gpu`, only with `--skip-gpu-if-unavailable`), or a job it depends
+/// on was skipped. Jobs are planned in execution order, so `skipped` holds
+/// every dependency already decided.
+pub(crate) fn plan_skip(
+    job: &str,
+    dependencies: &[String],
+    no_gpu: &HashSet<String>,
+    skipped: &HashMap<String, Skip>,
+) -> Option<Skip> {
+    if no_gpu.contains(job) {
+        return Some(Skip {
+            reason: "it declares gpu = \"required\" and this host has no GPU runtime".to_string(),
+            code: "no-gpu",
+        });
+    }
+    dependencies
+        .iter()
+        .find(|dependency| skipped.contains_key(dependency.as_str()))
+        .map(|dependency| Skip {
+            reason: format!("'{dependency}', which it depends on, was skipped"),
+            code: "upstream-skipped",
+        })
 }
 
 /// Performs topological sort on jobs based on their dependencies.
@@ -641,6 +740,75 @@ fn move_job_to_complete(workflow_path: &Path, job_name: &str) -> Result<(), Stri
 mod tests {
     use super::*;
 
+    fn skips(entries: &[(&str, &'static str)]) -> HashMap<String, Skip> {
+        entries
+            .iter()
+            .map(|(name, code)| {
+                (
+                    (*name).to_string(),
+                    Skip {
+                        reason: String::new(),
+                        code,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_required_gpu_job_is_skipped_only_when_no_gpu_names_it() {
+        let no_gpu: HashSet<String> = ["02-gpu".to_string()].into();
+        let skip = plan_skip("02-gpu", &[], &no_gpu, &HashMap::new()).unwrap();
+        assert_eq!(skip.code, "no-gpu");
+        assert!(
+            skip.reason.contains("gpu = \"required\""),
+            "{}",
+            skip.reason
+        );
+        assert_eq!(plan_skip("01-cpu", &[], &no_gpu, &HashMap::new()), None);
+        // Without the flag, or on a GPU host, the set is empty: nothing skips.
+        assert_eq!(
+            plan_skip("02-gpu", &[], &HashSet::new(), &HashMap::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_job_downstream_of_a_skip_is_skipped_and_names_it() {
+        let deps = vec!["01-cpu".to_string(), "02-gpu".to_string()];
+        let skip = plan_skip(
+            "03-after",
+            &deps,
+            &HashSet::new(),
+            &skips(&[("02-gpu", "no-gpu")]),
+        )
+        .unwrap();
+        assert_eq!(skip.code, "upstream-skipped");
+        assert!(skip.reason.contains("'02-gpu'"), "{}", skip.reason);
+        // Further down, a skip propagates through a skip.
+        let skip = plan_skip(
+            "04-last",
+            &["03-after".to_string()],
+            &HashSet::new(),
+            &skips(&[("02-gpu", "no-gpu"), ("03-after", "upstream-skipped")]),
+        )
+        .unwrap();
+        assert_eq!(skip.code, "upstream-skipped");
+    }
+
+    #[test]
+    fn an_independent_job_runs() {
+        assert_eq!(
+            plan_skip(
+                "04-other",
+                &["01-cpu".to_string()],
+                &HashSet::new(),
+                &skips(&[("02-gpu", "no-gpu")]),
+            ),
+            None
+        );
+    }
+
     /// A `--json` run hashes the workflow before anything else, so one with a
     /// binary file is refused before Docker is touched, with the reason.
     #[tokio::test]
@@ -651,7 +819,7 @@ mod tests {
         std::fs::write(dir.path().join("01-job/.chiral/job.toml"), "").unwrap();
         std::fs::write(dir.path().join("01-job/model.bin"), b"\x00\x01").unwrap();
 
-        let err = run_workflow(dir.path(), &[], OutputFormat::Json)
+        let err = run_workflow(dir.path(), &[], OutputFormat::Json, false)
             .await
             .unwrap_err();
         crate::events::set_json_mode(false);
@@ -673,7 +841,7 @@ mod tests {
         std::fs::write(dir.path().join("01-job/run.sh"), "echo hi\n").unwrap();
         std::os::unix::fs::symlink("run.sh", dir.path().join("01-job/again.sh")).unwrap();
 
-        let err = run_workflow(dir.path(), &[], OutputFormat::Json)
+        let err = run_workflow(dir.path(), &[], OutputFormat::Json, false)
             .await
             .unwrap_err();
         crate::events::set_json_mode(false);

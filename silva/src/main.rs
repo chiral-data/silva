@@ -84,6 +84,15 @@ enum Command {
         /// independent of workflow.toml's `env_passthrough` allowlist.
         #[arg(short = 'e', long = "env", value_name = "KEY=VALUE")]
         env: Vec<String>,
+
+        /// On a host with no GPU runtime, skip jobs that declare
+        /// gpu = "required" instead of refusing the run
+        ///
+        /// The jobs that depend on a skipped job are skipped too, and the rest
+        /// run. Each skip is reported with a reason, and the run ends as
+        /// completed with skips, never as a full pass.
+        #[arg(long)]
+        skip_gpu_if_unavailable: bool,
     },
 
     /// Check a workflow folder without running it
@@ -292,8 +301,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // `silva run <path>` is the explicit form; a bare `silva <path>` is the
     // deprecated alias kept for existing scripts.
-    let (workflow_path, env) = match args.command {
-        Some(Command::Run { path, env, .. }) => (Some(path), env),
+    let (workflow_path, env, skip_gpu_if_unavailable) = match args.command {
+        Some(Command::Run {
+            path,
+            env,
+            skip_gpu_if_unavailable,
+            ..
+        }) => (Some(path), env, skip_gpu_if_unavailable),
         Some(
             Command::Validate { .. }
             | Command::Hash { .. }
@@ -309,7 +323,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         .to_string(),
                 );
             }
-            (args.workflow_path, args.env)
+            (args.workflow_path, args.env, false)
         }
     };
 
@@ -329,7 +343,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         } else {
             silva::events::OutputFormat::Human
         };
-        if let Err(e) = silva::headless::run_workflow(&workflow_path, &cli_env_vars, output).await {
+        if let Err(e) = silva::headless::run_workflow(
+            &workflow_path,
+            &cli_env_vars,
+            output,
+            skip_gpu_if_unavailable,
+        )
+        .await
+        {
             // In JSON mode the terminal workflow event already carries this,
             // and stdout must stay parseable.
             if !json {

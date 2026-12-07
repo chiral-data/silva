@@ -1,0 +1,8 @@
+name = "03-after-gpu"
+description = "d"
+
+[container]
+image = "ubuntu:latest"
+
+[scripts]
+run = "run.sh"
