@@ -134,6 +134,8 @@ use bollard::Docker;
 use bollard::container::{Config, LogOutput, RemoveContainerOptions};
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::image::{BuildImageOptions, CreateImageOptions};
+
+use super::context_hash::{APP_HASH_LABEL, hash_build_context};
 use futures_util::stream::StreamExt;
 use std::collections::HashMap;
 use std::default::Default;
@@ -445,8 +447,19 @@ impl DockerExecutor {
         self.client.inspect_image(image).await.is_ok()
     }
 
+    /// The build hash recorded on `image`: `None` when the image is absent,
+    /// `Some(None)` when it exists without the label.
+    async fn image_app_hash(&self, image: &str) -> Option<Option<String>> {
+        let info = self.client.inspect_image(image).await.ok()?;
+        Some(
+            info.config
+                .and_then(|c| c.labels)
+                .and_then(|mut l| l.remove(APP_HASH_LABEL)),
+        )
+    }
+
     /// Builds the local app images a workflow ships in its `apps/` folder,
-    /// skipping any that are already present.
+    /// skipping any whose recorded build hash matches the folder.
     ///
     /// These images exist in no registry, so a job referencing one cannot be
     /// satisfied by a pull — see `components::workflow::apps` for how they are
@@ -473,16 +486,39 @@ impl DockerExecutor {
         self.tx_send(JobStatus::BuildingImage, log_line).await?;
 
         for app in apps {
-            if self.image_exists_locally(&app.image).await {
+            let context = app.dockerfile.parent().ok_or_else(|| {
+                DockerError::ImageBuildFailed("Invalid Dockerfile path".to_string())
+            })?;
+            let hash = hash_build_context(context).map_err(|e| {
+                DockerError::ImageBuildFailed(format!(
+                    "Cannot hash build context {}: {e}",
+                    context.display()
+                ))
+            })?;
+
+            let reason = match self.image_app_hash(&app.image).await {
+                None => Some("image not present"),
+                Some(None) => Some("image has no build hash, built by an older silva"),
+                Some(Some(built)) if built != hash => Some("build folder changed"),
+                Some(Some(_)) => None,
+            };
+
+            let Some(reason) = reason else {
                 let log_line = LogLine::new(
                     LogSource::Stdout,
-                    format!("Local app image already built, skipping: {}", app.image),
+                    format!("Local app image up to date, skipping: {}", app.image),
                 );
                 self.tx_send(JobStatus::BuildingImage, log_line).await?;
                 continue;
-            }
+            };
 
-            self.build_image(&app.image, &app.dockerfile).await?;
+            let log_line = LogLine::new(
+                LogSource::Stdout,
+                format!("Building local app image {} ({reason})", app.image),
+            );
+            self.tx_send(JobStatus::BuildingImage, log_line).await?;
+            self.build_image(&app.image, &app.dockerfile, Some(&hash))
+                .await?;
         }
 
         Ok(())
@@ -494,6 +530,7 @@ impl DockerExecutor {
     ///
     /// * `image_tag` - Full `name:tag` to apply to the built image
     /// * `dockerfile_path` - Path to the Dockerfile; its parent is the build context
+    /// * `app_hash` - Build-context hash to record on the image as [`APP_HASH_LABEL`]
     ///
     /// # Returns
     ///
@@ -503,6 +540,7 @@ impl DockerExecutor {
         &self,
         image_tag: &str,
         dockerfile_path: &Path,
+        app_hash: Option<&str>,
     ) -> Result<String, DockerError> {
         // update job entry
         let log_line = LogLine::new(
@@ -527,6 +565,9 @@ impl DockerExecutor {
                 .unwrap_or("Dockerfile"),
             t: image_tag,
             rm: true,
+            labels: app_hash
+                .map(|h| HashMap::from([(APP_HASH_LABEL, h)]))
+                .unwrap_or_default(),
             ..Default::default()
         };
 
