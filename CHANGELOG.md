@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A workflow's `apps/<name>_<date>/` image is rebuilt when its folder changes (#154). Silva records a SHA-256 of the build context, the folder's files minus what `.dockerignore` excludes, on the image as the label `org.chiral.silva.app-hash`, and rebuilds when the image is missing, carries no label, or carries a different one. The log says which. An unchanged folder is still skipped, now logged as `Local app image up to date, skipping`. An image built by an older silva is rebuilt once. Two workflows that ship the same folder name with different contents still share one tag, so running them alternately rebuilds each time.
+
 ### Added
 
 - `silva run --skip-gpu-if-unavailable` (#150) lets a workflow with a `gpu = "required"` job be test-run on a machine without a GPU. On a host with no GPU runtime, each such job is skipped, the jobs that depend on it are skipped too, and the rest run. Without the flag the run is refused as before. A run with any skip ends `completed_with_skips` rather than `completed`, and still exits `0`. Every skipped job, in its `job` event and in `results`, now has a stable `reasonCode` beside `reason`: `no-gpu`, `upstream-skipped`, `upstream-failed` (the skip after a failure), or `cancelled`.

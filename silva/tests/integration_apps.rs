@@ -14,6 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serial_test::serial;
+
 mod common;
 use common::{docker_available, silva_bin};
 
@@ -77,6 +79,7 @@ const UNUSED: &str = "silva-unused:2026_01_01";
 const FAILING: &str = "silva-selftest-fail:2026_08_27";
 
 #[test]
+#[serial(app_image)]
 fn test_local_apps_built_used_and_skipped_on_rerun() {
     if !docker_available() {
         eprintln!("[SKIP] test_local_apps_built_used_and_skipped_on_rerun — Docker not available");
@@ -139,7 +142,7 @@ fn test_local_apps_built_used_and_skipped_on_rerun() {
     let (success, out) = run_silva(&fixture);
     assert!(success, "the second run should also succeed");
     assert!(
-        out.contains(&format!("Local app image already built, skipping: {APP}")),
+        out.contains(&format!("Local app image up to date, skipping: {APP}")),
         "the second run should skip the build"
     );
     assert!(
@@ -216,4 +219,80 @@ fn test_workflow_without_apps_folder_is_unaffected() {
         !out.contains("Building image from"),
         "a workflow with no apps/ folder should build nothing"
     );
+}
+
+/// Copies the `local-app` fixture into a temp dir so a test can edit its app folder.
+fn copy_local_app_fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let status = Command::new("cp")
+        .arg("-a")
+        .arg(format!("{}/.", fixture_path("local-app").display()))
+        .arg(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "copying the fixture failed");
+    dir
+}
+
+#[test]
+#[serial(app_image)]
+fn test_editing_app_folder_rebuilds_and_legacy_image_rebuilds_once() {
+    if !docker_available() {
+        eprintln!(
+            "[SKIP] test_editing_app_folder_rebuilds_and_legacy_image_rebuilds_once — Docker not available"
+        );
+        return;
+    }
+
+    let fixture = copy_local_app_fixture();
+    let app_dir = fixture.path().join("apps/silva-selftest_2026_08_27");
+    remove_image(APP);
+
+    // Cold: built, and the log says why.
+    let (success, out) = run_silva(fixture.path());
+    assert!(success, "first run should succeed");
+    assert!(out.contains(&format!(
+        "Building local app image {APP} (image not present)"
+    )));
+    let first = docker_image_id(APP).expect("image should exist");
+
+    // Unchanged: skipped.
+    let (success, out) = run_silva(fixture.path());
+    assert!(success);
+    assert!(out.contains(&format!("Local app image up to date, skipping: {APP}")));
+    assert!(!out.contains("Building image from"));
+    assert_eq!(docker_image_id(APP).as_deref(), Some(first.as_str()));
+
+    // Any file in the folder changed: rebuilt, and the log says why.
+    let mut dockerfile = std::fs::read_to_string(app_dir.join("Dockerfile")).unwrap();
+    dockerfile.push_str("RUN echo changed > /changed.txt\n");
+    std::fs::write(app_dir.join("Dockerfile"), dockerfile).unwrap();
+    let (success, out) = run_silva(fixture.path());
+    assert!(success);
+    assert!(out.contains(&format!(
+        "Building local app image {APP} (build folder changed)"
+    )));
+    let second = docker_image_id(APP).expect("image should exist");
+    assert_ne!(
+        first, second,
+        "the edited folder should produce a new image"
+    );
+
+    // Image built by an older silva (no label): rebuilt once, then stable.
+    remove_image(APP);
+    let tag_only = Command::new("docker")
+        .args(["build", "-q", "-t", APP])
+        .arg(&app_dir)
+        .output()
+        .unwrap();
+    assert!(tag_only.status.success(), "unlabelled build failed");
+    let (success, out) = run_silva(fixture.path());
+    assert!(success);
+    assert!(out.contains(&format!(
+        "Building local app image {APP} (image has no build hash, built by an older silva)"
+    )));
+    let (_, out) = run_silva(fixture.path());
+    assert!(out.contains(&format!("Local app image up to date, skipping: {APP}")));
+
+    remove_image(APP);
 }
