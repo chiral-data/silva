@@ -114,8 +114,9 @@ pub struct Emitter {
     /// How many jobs the run skipped, so a run that completed with skips is
     /// never reported as a full pass (#150).
     skipped: usize,
-    /// Whether the final `workflow` event has been written, so a run refused
-    /// before it starts can still end with one.
+    /// Whether the run's ending (the final `workflow` event, or the closing
+    /// lines in human mode) has been reported, so a run refused before it
+    /// starts still ends with one, and no run reports its error twice.
     finished: bool,
 }
 
@@ -352,8 +353,8 @@ impl Emitter {
     /// so a consumer reading the event stream can tell a deliberate interrupt
     /// apart from a crash instead of just seeing the stream stop mid-job.
     pub fn workflow_cancelled(&mut self, output_dir: &Path) {
+        self.finished = true;
         if self.is_json() {
-            self.finished = true;
             self.write(serde_json::json!({
                 "event": "workflow",
                 "status": "cancelled",
@@ -374,8 +375,8 @@ impl Emitter {
     }
 
     pub fn workflow_finished(&mut self, result: &Result<(), String>, output_dir: &Path) {
+        self.finished = true;
         if self.is_json() {
-            self.finished = true;
             self.write(self.finished_event(result, output_dir));
             return;
         }
@@ -427,12 +428,18 @@ impl Emitter {
 
     /// The run was refused before it started (a failed check, no jobs, a file
     /// that can't be hashed). Without this a `--json` caller saw no output at
-    /// all, only the exit code. Does nothing once a final event was written.
+    /// all, only the exit code. Does nothing once the run reported its ending,
+    /// which already carries the error.
     pub fn workflow_refused(&mut self, error: &str) {
-        if let Some(event) = self.refusal(error) {
-            self.finished = true;
-            self.write(event);
+        if self.finished {
+            return;
         }
+        if let Some(event) = self.refusal(error) {
+            self.write(event);
+        } else {
+            eprintln!("{error}");
+        }
+        self.finished = true;
     }
 
     fn refusal(&self, error: &str) -> Option<serde_json::Value> {
@@ -587,6 +594,29 @@ mod tests {
         emitter.job_finished("01-a", 0, false, None);
         assert!(emitter.results.is_empty());
         assert!(emitter.refusal("x").is_none());
+    }
+
+    #[test]
+    #[serial]
+    fn a_human_run_that_ended_does_not_report_its_error_again() {
+        // #159: the ending already printed the error; `workflow_refused` is
+        // then a no-op, so the error isn't printed a second time.
+        let mut emitter = Emitter::new(OutputFormat::Human);
+        emitter.workflow_finished(&Err("Workflow failed".to_string()), Path::new("/tmp/x"));
+        assert!(emitter.finished);
+
+        let mut emitter = Emitter::new(OutputFormat::Human);
+        emitter.workflow_cancelled(Path::new("/tmp/x"));
+        assert!(emitter.finished);
+    }
+
+    #[test]
+    #[serial]
+    fn a_human_run_refused_before_it_started_reports_once() {
+        let mut emitter = Emitter::new(OutputFormat::Human);
+        assert!(!emitter.finished);
+        emitter.workflow_refused("No jobs found in workflow");
+        assert!(emitter.finished);
     }
 
     #[test]

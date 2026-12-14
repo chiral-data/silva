@@ -91,6 +91,15 @@ fn test_retries_run_out_and_the_job_fails() {
         output.contains("Script run.sh failed with exit code 3 after 2 attempts"),
         "{output}"
     );
+    // #159: the error is reported once, in the run's ending, not again after it.
+    assert_eq!(
+        output
+            .lines()
+            .filter(|l| l.contains("Workflow failed"))
+            .count(),
+        1,
+        "{output}"
+    );
     if let Some(temp) = temp_path {
         let _ = std::fs::remove_dir_all(&temp);
     }

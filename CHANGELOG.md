@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - SIGTERM is what `kill`, supervisors and parent processes send, so every run they stopped leaked a container
   - A second signal of either kind still hard-exits, now with `128 + signo`: 130 after Ctrl-C, 143 after SIGTERM
   - Unix only; Windows has no SIGTERM, and a run stopped there by `taskkill` still leaves its container behind
+- `silva run`: a failed or cancelled run prints its error once, in its ending, instead of again after the working folder (#159)
+  - The error handler in `main.rs` printed every error a second time in human mode; the run's own output now reports it in both modes, as `--json` already did, including an error from before the run started
 
 ## [0.7.0]
 

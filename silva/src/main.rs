@@ -343,19 +343,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         } else {
             silva::events::OutputFormat::Human
         };
-        if let Err(e) = silva::headless::run_workflow(
+        // The run reports its own error (its ending, or the refusal for a run
+        // that never started) in either output mode, so it isn't printed here.
+        if silva::headless::run_workflow(
             &workflow_path,
             &cli_env_vars,
             output,
             skip_gpu_if_unavailable,
         )
         .await
+        .is_err()
         {
-            // In JSON mode the terminal workflow event already carries this,
-            // and stdout must stay parseable.
-            if !json {
-                eprintln!("{e}");
-            }
             // The run failed, which is what the caller needs to hear about;
             // an update still in flight is abandoned rather than waited for.
             std::process::exit(1);
