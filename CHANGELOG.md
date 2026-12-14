@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1]
+
 ### Fixed
 
 - `silva run`: SIGTERM now stops a run the way Ctrl-C does: the containers the run created are removed and the run reports itself as cancelled, instead of silva exiting at once and leaving the job's container running with its script still inside (#157)
