@@ -48,6 +48,12 @@ fn test_missing_input_files_rejected() {
         combined.contains("[01-ingest]"),
         "Should list the dependency-free job. Output:\n{combined}"
     );
+    // #159: an error from before the run started is still printed, once.
+    assert_eq!(
+        combined.matches("No 'input_files/' folder found").count(),
+        1,
+        "Output:\n{combined}"
+    );
 }
 
 #[test]
