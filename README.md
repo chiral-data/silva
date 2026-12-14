@@ -164,7 +164,7 @@ people:
 | `no-gpu` | it declares `gpu = "required"` and the host has no GPU runtime (only with `--skip-gpu-if-unavailable`, below) |
 | `upstream-skipped` | a job it depends on was skipped |
 | `upstream-failed` | an earlier job failed, which stops the run |
-| `cancelled` | the run was cancelled (Ctrl-C) before it got there |
+| `cancelled` | the run was cancelled (Ctrl-C or SIGTERM) before it got there |
 
 `silva run --skip-gpu-if-unavailable` lets a workflow with a `gpu = "required"`
 job be test-run on a machine without a GPU. Without it, the run is refused

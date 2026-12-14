@@ -176,22 +176,25 @@ async fn run_workflow_with(
     let (tx, mut rx) = mpsc::channel::<(usize, JobStatus, LogLine)>(32);
     let (cancel_tx, mut cancel_rx) = mpsc::channel::<()>(1);
 
-    // Headless runs have no other cancellation path, so Ctrl-C is wired
-    // straight to the sender `run_job`/`exec_script` already know how to
-    // honour. A second Ctrl-C is a hard exit: if cleanup itself gets stuck on
+    // Headless runs have no other cancellation path, so Ctrl-C and SIGTERM are
+    // wired straight to the sender `run_job`/`exec_script` already know how to
+    // honour. A second signal is a hard exit: if cleanup itself gets stuck on
     // a container that will not stop, the user needs a way out that doesn't
     // require another terminal.
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancelled_for_signal = Arc::clone(&cancelled);
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_err() {
+        let Some(mut stop) = StopSignals::new() else {
+            return;
+        };
+        if stop.next().await.is_none() {
             return;
         }
         cancelled_for_signal.store(true, Ordering::SeqCst);
         let _ = cancel_tx.send(()).await;
 
-        if tokio::signal::ctrl_c().await.is_ok() {
-            std::process::exit(130);
+        if let Some(signo) = stop.next().await {
+            std::process::exit(128 + signo);
         }
     });
 
@@ -524,7 +527,7 @@ async fn run_workflow_with(
     // executor skipped says why; one a failure or Ctrl-C stopped the run
     // before says that.
     let planned = skips.lock().unwrap().clone();
-    // A Ctrl-C ends the run through the same path as a failure, but the jobs
+    // A stop signal ends the run through the same path as a failure, but the jobs
     // it never reached were not skipped because of one.
     let (stopped_reason, stopped_code) = if cancelled.load(Ordering::SeqCst) {
         ("the run was cancelled", "cancelled")
@@ -548,7 +551,7 @@ async fn run_workflow_with(
     // Keep the temp folder for user inspection
     let temp_path = temp_workflow_dir.keep();
 
-    // Ctrl-C unwinds through the same job loop a failure does, which already
+    // A stop signal unwinds through the same job loop a failure does, which already
     // ends in `cleanup_containers` — but the run should report itself as
     // cancelled rather than merely failed.
     if cancelled.load(Ordering::SeqCst) {
@@ -685,6 +688,50 @@ pub(crate) fn topological_sort_jobs(
 }
 
 /// Prints staging notices as the staging code used to print them itself.
+/// The signals that stop a headless run: Ctrl-C everywhere, and SIGTERM on
+/// Unix, which is what `kill`, supervisors and parent processes send.
+struct StopSignals {
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    terminate: tokio::signal::unix::Signal,
+}
+
+impl StopSignals {
+    /// `None` when the handlers can't be installed; the run then just has no
+    /// cancellation path, as before #99.
+    fn new() -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            Some(Self {
+                interrupt: signal(SignalKind::interrupt()).ok()?,
+                terminate: signal(SignalKind::terminate()).ok()?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {})
+        }
+    }
+
+    /// Waits for the next stop signal and returns its number (2 or 15), so
+    /// a hard exit can report `128 + signo` like a shell does.
+    async fn next(&mut self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                s = self.interrupt.recv() => s.map(|_| 2),
+                s = self.terminate.recv() => s.map(|_| 15),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            tokio::signal::ctrl_c().await.ok().map(|_| 2)
+        }
+    }
+}
+
 fn print_notices(notices: Vec<crate::staging::Notice>) {
     for notice in notices {
         match notice.level {

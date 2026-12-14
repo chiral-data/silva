@@ -240,8 +240,9 @@ and its content hash is `sha256:bd9b431bb92f63c37ef8a84f9bff7935e1f3cfa73edd12fc
 | Command | Code | Meaning |
 | --- | --- | --- |
 | `silva run` | `0` | every job succeeded, or, with `--skip-gpu-if-unavailable`, every job that ran succeeded and the rest were skipped (`completed_with_skips`) |
-| | `1` | a job failed, a check failed, no jobs were found, a `-e` value was malformed, or the run was cancelled with one Ctrl-C |
-| | `130` | cancelled with a second Ctrl-C |
+| | `1` | a job failed, a check failed, no jobs were found, a `-e` value was malformed, or the run was cancelled with one Ctrl-C or SIGTERM |
+| | `130` | cancelled, then stopped hard by a second signal that was Ctrl-C |
+| | `143` | cancelled, then stopped hard by a second signal that was SIGTERM (Unix) |
 | `silva validate` | `0` | no findings |
 | | `1` | at least one finding |
 | `silva hash` | `0` | the hash was printed |

@@ -1,0 +1,8 @@
+name = "Sleeper"
+description = "Sleeps until the run is stopped"
+
+[container]
+image = "ubuntu:latest"
+
+[scripts]
+run = "run.sh"

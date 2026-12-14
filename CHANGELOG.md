@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `silva run`: SIGTERM now stops a run the way Ctrl-C does: the containers the run created are removed and the run reports itself as cancelled, instead of silva exiting at once and leaving the job's container running with its script still inside (#157)
+  - SIGTERM is what `kill`, supervisors and parent processes send, so every run they stopped leaked a container
+  - A second signal of either kind still hard-exits, now with `128 + signo`: 130 after Ctrl-C, 143 after SIGTERM
+  - Unix only; Windows has no SIGTERM, and a run stopped there by `taskkill` still leaves its container behind
+
 ## [0.7.0]
 
 ### Changed
